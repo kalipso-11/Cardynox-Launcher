@@ -13,6 +13,46 @@ use tauri::{
     WebviewUrl, Wry,
 };
 
+// ---------------------------------------------------------------------------
+// Win32: estilo de ventana (gadget tipo escritorio)
+// ---------------------------------------------------------------------------
+
+/// Marca la ventana como tool window (`WS_EX_TOOLWINDOW`): deja de aparecer en
+/// Alt-Tab y en la lista "Apps" del Administrador de tareas — pasa a
+/// "Procesos en segundo plano", como una skin de escritorio. No pierde
+/// interactividad (clicks, drag e inputs siguen funcionando igual).
+///
+/// `skipTaskbar` de Tauri solo quita el botón de la barra de tareas
+/// (`ITaskbarList::DeleteTab`); este flag es lo que realmente la saca de "Apps".
+#[cfg(windows)]
+mod win32_window_style {
+    use std::ffi::c_void;
+
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+
+    #[link(name = "user32")]
+    extern "C" {
+        fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, value: isize) -> isize;
+    }
+
+    /// Aplica `WS_EX_TOOLWINDOW` a la ventana de Tauri.
+    pub fn apply(window: &tauri::WebviewWindow) {
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                let style = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE);
+                SetWindowLongPtrW(hwnd.0, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod win32_window_style {
+    pub fn apply(_window: &tauri::WebviewWindow) {}
+}
+
 /// Un juego listo para mostrarse en el carrusel.
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -104,11 +144,11 @@ fn stable_hash(s: &str) -> u32 {
 // Commands expuestos al frontend (ui/app.js)
 // ---------------------------------------------------------------------------
 
-/// Lista TODOS los juegos detectados: Steam + registro Windows + directorios.
+/// Escaneo completo (síncrono): Steam + registro Windows + launchers externos
+/// + scan_roots + manuales, con dedups, renames, overrides y blocklist.
 /// Si no hay Steam (o está vacía), incluye una lista demo como respaldo.
-#[tauri::command]
-fn list_games(app: tauri::AppHandle) -> Vec<Game> {
-    let cfg = load_config(&app);
+fn collect_games(app: &tauri::AppHandle) -> Vec<Game> {
+    let cfg = load_config(app);
 
     // 1) Steam.
     let mut games = steam::scan();
@@ -277,6 +317,21 @@ fn list_games(app: tauri::AppHandle) -> Vec<Game> {
     games
 }
 
+/// Comando IPC: el mismo escaneo que `collect_games`, pero ejecutado fuera
+/// del hilo principal (el walk de discos + registro pueden tardar segundos;
+/// en el hilo principal congelarían la UI y la bandeja).
+#[tauri::command]
+async fn list_games(app: tauri::AppHandle) -> Vec<Game> {
+    tauri::async_runtime::spawn_blocking(move || collect_games(&app))
+        .await
+        .unwrap_or_default()
+}
+
+/// Flag de proceso de Windows: el hijo no abre ventana de consola (evita el
+/// parpadeo de cmd.exe al usar `cmd /C start` para lanzar o abrir carpetas).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Lanza un juego. Soporta Steam (steam://rungameid) y .exe directo.
 #[tauri::command]
 fn launch_game(app_id: Option<String>, name: String, launch_path: Option<String>, install_dir: Option<String>, args: Option<String>) -> Result<(), String> {
@@ -305,12 +360,17 @@ fn launch_game(app_id: Option<String>, name: String, launch_path: Option<String>
             .map_err(|e| format!("No se pudo lanzar \"{name}\": {e}"))?;
         return Ok(());
     }
-    // 2) Juego de Steam (steam:// URI).
+    // 2) Juego de Steam (steam:// URI). CREATE_NO_WINDOW: sin parpadeo de consola.
     if let Some(id) = &app_id {
         let uri = format!("steam://rungameid/{id}");
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", &uri])
-            .spawn()
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "start", "", &uri]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.spawn()
             .map_err(|e| format!("No se pudo abrir Steam para \"{name}\": {e}"))?;
         return Ok(());
     }
@@ -323,19 +383,29 @@ fn launch_game(app_id: Option<String>, name: String, launch_path: Option<String>
 // ---------------------------------------------------------------------------
 
 /// Devuelve los detalles locales de un juego (ruta, tamaño, logros, tiempo).
+/// Lee archivos locales (localconfig.vdf puede pesar varios MB): fuera del
+/// hilo principal para no congelar la UI al abrir Detalles.
 #[tauri::command]
-fn get_game_details(app_id: String) -> steam::GameDetails {
-    steam::get_details(&app_id)
+async fn get_game_details(app_id: String) -> steam::GameDetails {
+    tauri::async_runtime::spawn_blocking(move || steam::get_details(&app_id))
+        .await
+        .unwrap_or_default()
 }
 
 /// Abre el Explorador de Windows en la carpeta de instalación del juego.
 #[tauri::command]
 fn open_install_folder(path: String) -> Result<(), String> {
     use std::process::Command;
-    // `cmd /C start "" <path>` abre Explorer en esa carpeta.
-    Command::new("cmd")
-        .args(["/C", "start", "", &path])
-        .spawn()
+    // `cmd /C start "" <path>` abre Explorer en esa carpeta. CREATE_NO_WINDOW
+    // evita el parpadeo de la consola de cmd.exe.
+    let mut cmd = Command::new("cmd");
+    cmd.args(["/C", "start", "", &path]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("No se pudo abrir la carpeta: {e}"))
 }
@@ -472,7 +542,7 @@ fn add_game(name: String, exe: String, app: tauri::AppHandle) -> Result<Game, St
 /// Captura metadatos (nombre, fuente, exe, carpeta, appid) para la ventana
 /// "Juegos bloqueados" y la comprobación de instalación al re-habilitar.
 #[tauri::command]
-fn remove_game(id: String, app: tauri::AppHandle) -> Result<(), String> {
+async fn remove_game(id: String, app: tauri::AppHandle) -> Result<(), String> {
     let id = id.trim().to_string();
     if id.is_empty() {
         return Err("Id de juego vacío".into());
@@ -481,7 +551,12 @@ fn remove_game(id: String, app: tauri::AppHandle) -> Result<(), String> {
     if !cfg.blocked_games.iter().any(|b| b.id == id) {
         // El juego sigue en la lista actual: leer sus datos efectivos (con
         // renames y overrides aplicados) para guardarlo de forma completa.
-        let meta = list_games(app.clone()).into_iter().find(|g| g.id == id);
+        // El escaneo va fuera del hilo principal (puede tardar).
+        let a = app.clone();
+        let meta = tauri::async_runtime::spawn_blocking(move || collect_games(&a))
+            .await
+            .ok()
+            .and_then(|games| games.into_iter().find(|g| g.id == id));
         let bg = match meta {
             Some(g) => BlockedGame {
                 id: g.id,
@@ -530,8 +605,8 @@ fn blocked_install_state(bg: &BlockedGame) -> &'static str {
         return if std::path::Path::new(exe).exists() { "installed" } else { "not_installed" };
     }
     if let Some(app_id) = &bg.app_id {
-        let present = steam::scan().iter().any(|g| g.app_id.as_deref() == Some(app_id.as_str()));
-        return if present { "installed" } else { "not_installed" };
+        // Chequeo puntual (lee un único appmanifest), sin scan completo.
+        return if steam::is_installed(app_id) { "installed" } else { "not_installed" };
     }
     "unknown"
 }
@@ -1044,6 +1119,13 @@ fn apply_intended_size(window: &WebviewWindow, pct: f64) {
 /// "otro monitor"). Archivo: size.log en app_config_dir. Nunca falla.
 fn log_size_correction(app: &tauri::AppHandle, now_ms: u64, cw: f64, ch: f64, w: f64, h: f64, scale: f64) {
     let Ok(dir) = app.path().app_config_dir() else { return };
+    let path = dir.join("size.log");
+    // Cap del log: si supera 32KB arranca de nuevo (solo es histórico de debug).
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 32 * 1024 {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
     let line = format!(
         "epoch_ms={} | auto-fix {:.0}x{:.0} -> {:.0}x{:.0} (scale {:.2})\n",
         now_ms, cw, ch, w, h, scale
@@ -1051,7 +1133,7 @@ fn log_size_correction(app: &tauri::AppHandle, now_ms: u64, cw: f64, ch: f64, w:
     let _ = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("size.log"))
+        .open(&path)
         .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()));
 }
 
@@ -1289,7 +1371,7 @@ enum AutoCover {
 /// Solicitud de portada. `app_id` opcional: si el juego YA es de Steam pero su
 /// CDN falló, permite resolver la carátula vía SGDB por appid (más fiable que
 /// buscar por nombre). Los juegos no-Steam lo dejan vacío.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct CoverRequest {
     id: String,
     name: String,
@@ -1370,6 +1452,52 @@ async fn store_search_appid(client: &reqwest::Client, name: &str) -> Option<Stri
     }
 }
 
+/// Un grid del endpoint `grids/*` de SGDB (cada uno trae `url` directo).
+#[derive(Deserialize)]
+struct SgdbGrid {
+    #[serde(default)]
+    style: String,
+    #[serde(default)]
+    nsfw: bool,
+    #[serde(default)]
+    humor: bool,
+    url: String,
+}
+
+/// Respuesta del endpoint `grids/*` de SGDB.
+#[derive(Deserialize)]
+struct SgdbGridsResp {
+    #[serde(default)]
+    success: bool,
+    #[serde(default)]
+    data: Vec<SgdbGrid>,
+}
+
+/// Pide una lista de grids y devuelve la mejor carátula: estilo "material"
+/// (estándar) preferido; NSFW/humor siempre descartados.
+async fn get_grid_url(client: &reqwest::Client, grids_url: &str, key: &str) -> Option<String> {
+    let resp = client
+        .get(grids_url)
+        .header("Authorization", format!("Bearer {key}"))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let grids: SgdbGridsResp = resp.json().await.ok()?;
+    if !grids.success {
+        return None;
+    }
+    grids
+        .data
+        .iter()
+        .find(|g| g.style == "material" && !g.nsfw && !g.humor)
+        .or_else(|| grids.data.iter().find(|g| !g.nsfw && !g.humor))
+        .map(|g| g.url.clone())
+        .filter(|u| !u.is_empty())
+}
+
 /// Tier 3 — SteamGridDB (opcional, requiere key). Devuelve la URL de una
 /// portada vertical. Totalmente defensivo: cualquier fallo → None.
 async fn sgdb_cover_url(client: &reqwest::Client, key: &str, name: &str) -> Option<String> {
@@ -1429,36 +1557,7 @@ async fn sgdb_cover_url(client: &reqwest::Client, key: &str, name: &str) -> Opti
     if !resp.status().is_success() {
         return None;
     }
-    // Cada grid tiene el campo `url` directo (cdn*.steamgriddb.com).
-    #[derive(Deserialize)]
-    struct SgdbGrid {
-        #[serde(default)]
-        style: String,
-        #[serde(default)]
-        nsfw: bool,
-        #[serde(default)]
-        humor: bool,
-        url: String,
-    }
-    #[derive(Deserialize)]
-    struct SgdbGridsResp {
-        #[serde(default)]
-        success: bool,
-        #[serde(default)]
-        data: Vec<SgdbGrid>,
-    }
-    let grids: SgdbGridsResp = resp.json().await.ok()?;
-    if !grids.success {
-        return None;
-    }
-    // Prefiero la carátula "material" (estándar); si no, la primera apta.
-    grids
-        .data
-        .iter()
-        .find(|g| g.style == "material" && !g.nsfw && !g.humor)
-        .or_else(|| grids.data.iter().find(|g| !g.nsfw && !g.humor))
-        .map(|g| g.url.clone())
-        .filter(|u| !u.is_empty())
+    get_grid_url(client, &grids_url, key).await
 }
 
 /// Tier 3b — SteamGridDB por AppId de Steam conocido (`grids/steam/{appid}`).
@@ -1473,44 +1572,36 @@ async fn sgdb_cover_by_steam_appid(
     let grids_url = format!(
         "https://www.steamgriddb.com/api/v2/grids/steam/{app_id}?dimensions=600x900"
     );
-    let resp = client
-        .get(&grids_url)
-        .header("Authorization", format!("Bearer {key}"))
-        .send()
-        .await
-        .ok()?;
-    if !resp.status().is_success() {
-        return None;
+    get_grid_url(client, &grids_url, key).await
+}
+
+/// Requests HTTP en simultáneo al resolver portadas (limita el impacto hacia
+/// los servicios de terceros sin serializar el arranque en frío).
+const COVER_CONCURRENCY: usize = 5;
+
+/// Estrategia por tiers de UN juego:
+///   - Steam con AppId conocido (su CDN falló): SGDB por appid (lo más fiable).
+///     Sin key SGDB no hay vía útil: storesearch re-resolvería el mismo appid
+///     cuyo arte ya falló, así que no se reintenta.
+///   - No-Steam: store search de Steam (público, sin key) → AppId → CDN.
+///   - Fallback final: SGDB opcional por nombre.
+/// Devuelve None si nada funcionó (la caché queda como estaba).
+async fn resolve_one_cover(
+    client: &reqwest::Client,
+    sgdb_key: Option<&str>,
+    req: &CoverRequest,
+) -> Option<AutoCover> {
+    if let Some(aid) = req.app_id.as_deref() {
+        let key = sgdb_key?;
+        let url = sgdb_cover_by_steam_appid(client, key, aid).await?;
+        return Some(AutoCover::Url { url });
     }
-    #[derive(Deserialize)]
-    struct SgdbGrid {
-        #[serde(default)]
-        style: String,
-        #[serde(default)]
-        nsfw: bool,
-        #[serde(default)]
-        humor: bool,
-        url: String,
+    if let Some(app_id) = store_search_appid(client, &req.name).await {
+        return Some(AutoCover::Steam { app_id });
     }
-    #[derive(Deserialize)]
-    struct SgdbGridsResp {
-        #[serde(default)]
-        success: bool,
-        #[serde(default)]
-        data: Vec<SgdbGrid>,
-    }
-    let grids: SgdbGridsResp = resp.json().await.ok()?;
-    if !grids.success {
-        return None;
-    }
-    // Prefiero la carátula "material" (estándar); si no, la primera apta.
-    grids
-        .data
-        .iter()
-        .find(|g| g.style == "material" && !g.nsfw && !g.humor)
-        .or_else(|| grids.data.iter().find(|g| !g.nsfw && !g.humor))
-        .map(|g| g.url.clone())
-        .filter(|u| !u.is_empty())
+    let key = sgdb_key?;
+    let url = sgdb_cover_url(client, key, &req.name).await?;
+    Some(AutoCover::Url { url })
 }
 
 /// Resuelve portadas para juegos no-Steam. Estrategia liviana por tiers:
@@ -1544,36 +1635,36 @@ async fn resolve_covers(
     let mut resolved_count = 0;
     let mut cache_dirty = false;
 
+    // (1) Pendientes: los ya resueltos (y no forzados) no tocan la red. Con
+    //     `force` se descarta la entrada vieja de caché y se re-resuelve con
+    //     el nombre nuevo.
+    let mut pending: Vec<CoverRequest> = Vec::new();
     for req in &requests {
-        // (1) Caché: si ya está resuelto, no toco la red. Con `force` se
-        //     descarta la entrada vieja y se re-resuelve con el nombre nuevo.
         if force.contains(&req.id) {
             cache_dirty = cfg.auto_covers.remove(&req.id).is_some();
         } else if cfg.auto_covers.contains_key(&req.id) {
             continue;
         }
-        // (2) Steam con AppId conocido (su CDN falló): SGDB por appid, lo más fiable.
-        //     Sin key no hay vía útil — storesearch re-resolvería el mismo appid cuyo
-        //     arte ya falló, así que no tiene sentido intentarlo.
-        if let Some(aid) = req.app_id.as_deref() {
-            if let Some(key) = &sgdb_key {
-                if let Some(url) = sgdb_cover_by_steam_appid(&client, key, aid).await {
-                    cfg.auto_covers.insert(req.id.clone(), AutoCover::Url { url });
-                    resolved_count += 1;
-                }
-            }
-            continue;
+        pending.push(req.clone());
+    }
+
+    // (2) Resolver en paralelo por chunks: cada request hace hasta 3 llamadas
+    //     HTTP y en el primer arranque son decenas — secuencialmente tardaría
+    //     el triple. COVER_CONCURRENCY limita el impacto hacia los servicios.
+    for chunk in pending.chunks(COVER_CONCURRENCY) {
+        let mut handles = Vec::with_capacity(chunk.len());
+        for req in chunk {
+            let client = client.clone();
+            let key = sgdb_key.clone();
+            let req = req.clone();
+            handles.push(tauri::async_runtime::spawn(async move {
+                let cover = resolve_one_cover(&client, key.as_deref(), &req).await;
+                (req.id, cover)
+            }));
         }
-        // (3) Store search de Steam (no-Steam, sin appid).
-        if let Some(app_id) = store_search_appid(&client, &req.name).await {
-            cfg.auto_covers.insert(req.id.clone(), AutoCover::Steam { app_id });
-            resolved_count += 1;
-            continue;
-        }
-        // (4) SGDB opcional por nombre.
-        if let Some(key) = &sgdb_key {
-            if let Some(url) = sgdb_cover_url(&client, key, &req.name).await {
-                cfg.auto_covers.insert(req.id.clone(), AutoCover::Url { url });
+        for h in handles {
+            if let Ok((id, Some(cover))) = h.await {
+                cfg.auto_covers.insert(id, cover);
                 resolved_count += 1;
             }
         }
@@ -2279,6 +2370,9 @@ pub fn run() {
             // siempreOnBottom de la config (tao) la mantiene debajo de todas
             // las ventanas normales en cada cambio de Z-order.
             if let Some(window) = app.get_webview_window("main") {
+                // Gadget tipo escritorio: fuera de "Apps"/Alt-Tab del
+                // Administrador de tareas → aparece como proceso en segundo plano.
+                win32_window_style::apply(&window);
                 let cfg = load_config(app.handle());
                 // Aplica tamaño según porcentaje + monitor actual.
                 apply_intended_size(&window, cfg.size_pct);
@@ -2321,16 +2415,40 @@ pub fn run() {
                     });
                 }
 
-                // FIX (posición no persistía tras reinicio): Moved handler
-                // guarda la posición en cada evento. El config es ~200 bytes;
-                // escribirlo a 60fps durante un drag es despreciable en SSD.
-                // Sin debounce para no perder la última posición al soltar.
+                // FIX (posición no persistía tras reinicio): el handler Moved
+                // avisa a un worker, que guarda la posición 250ms después de
+                // que el movimiento se detiene. Antes se escribía el config
+                // completo en CADA evento Moved (60–125 escrituras/seg durante
+                // un drag); ahora hay una sola escritura por drag y la posición
+                // final queda garantizada (el worker drena hasta el silencio).
                 {
+                    let (tx, rx) = std::sync::mpsc::channel::<()>();
+                    {
+                        let tx2 = tx.clone();
+                        window.on_window_event(move |event| {
+                            let tauri::WindowEvent::Moved(_pos) = event else { return };
+                            let _ = tx2.send(());
+                        });
+                    }
                     let h3 = apph.clone();
-                    window.on_window_event(move |event| {
-                        let tauri::WindowEvent::Moved(_pos) = event else { return };
-                        save_window_position(&h3);
-                    });
+                    std::thread::Builder::new()
+                        .stack_size(64 * 1024)
+                        .spawn(move || {
+                            loop {
+                                // Bloquea hasta el primer Moved de un drag.
+                                if rx.recv().is_err() {
+                                    return;
+                                }
+                                // Drena eventos hasta 250ms de silencio → guarda
+                                // la posición final, no las intermedias.
+                                while rx
+                                    .recv_timeout(std::time::Duration::from_millis(250))
+                                    .is_ok()
+                                {}
+                                save_window_position(&h3);
+                            }
+                        })
+                        .ok();
                 }
 
                 let _ = window.show();

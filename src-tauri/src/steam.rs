@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::Game;
 
@@ -52,6 +52,21 @@ pub fn scan() -> Vec<Game> {
     games.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     games.dedup_by(|a, b| a.id == b.id);
     games
+}
+
+/// ¿El juego sigue instalado? Chequeo puntual: lee únicamente el
+/// `appmanifest_{appid}.acf` de cada librería (en vez del scan completo,
+/// que parsea todos los manifiestos). Usado por "Juegos bloqueados".
+pub fn is_installed(app_id: &str) -> bool {
+    for library in library_paths() {
+        let acf = library.join("steamapps").join(format!("appmanifest_{app_id}.acf"));
+        if let Ok(content) = fs::read_to_string(&acf) {
+            if let Some((_, _, installed)) = parse_acf(&content) {
+                return installed;
+            }
+        }
+    }
+    false
 }
 
 /// Lista de demostración (con AppIds reales para que el arte cargue del CDN).
@@ -272,7 +287,7 @@ fn quoted_strings(s: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// Datos extraídos de archivos locales para un juego específico.
-#[derive(serde::Serialize, Clone)]
+#[derive(serde::Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct GameDetails {
     /// Ruta completa del directorio de instalación (ej: `C:\\Steam\\steamapps\\common\\EldenRing`).
@@ -289,11 +304,15 @@ pub struct GameDetails {
 
 /// Obtiene detalles de un juego por su AppId de Steam, leyendo archivos locales.
 pub fn get_details(app_id: &str) -> GameDetails {
+    // Rutas de librería calculadas UNA vez (tocan registro + canonicalize;
+    // antes se recalculaban en cada sección de esta función).
+    let libs = library_paths();
+
     let mut install_path = None;
     let mut disk_size_bytes = None;
 
     // 1) Buscar en todas las librerías el appmanifest correspondiente.
-    for library in library_paths() {
+    for library in &libs {
         let acf_path = library.join("steamapps").join(format!("appmanifest_{app_id}.acf"));
         let Ok(content) = fs::read_to_string(&acf_path) else { continue; };
         let map = kv_pairs(&content);
@@ -313,26 +332,25 @@ pub fn get_details(app_id: &str) -> GameDetails {
     let mut hours_played = None;
     let mut last_played = None;
 
-    if let Some(steamid) = find_steam_id() {
-        // Logros: userdata/{steamid}/steam/apps/{appid}/stats.txt
-        let stats_path = steam_base_dir()
-            .map(|base| base.join("userdata").join(&steamid).join("steam").join("apps").join(app_id).join("stats.txt"));
-        if let Some(sp) = &stats_path {
-            if let Ok(content) = fs::read_to_string(sp) {
+    if let Some(base) = base_dir_from(&libs) {
+        if let Some(steamid) = find_steam_id_in(&base) {
+            // Logros: userdata/{steamid}/steam/apps/{appid}/stats.txt
+            let stats_path = base
+                .join("userdata").join(&steamid).join("steam").join("apps").join(app_id).join("stats.txt");
+            if let Ok(content) = fs::read_to_string(&stats_path) {
                 let count = content.lines()
                     .filter(|l| l.starts_with("achieved "))
                     .count() as u32;
                 if count > 0 { achievements_unlocked = Some(count); }
             }
-        }
 
-        // Tiempo jugado: userdata/{steamid}/config/localconfig.vdf
-        let lc_path = steam_base_dir()
-            .map(|base| base.join("userdata").join(&steamid).join("config").join("localconfig.vdf"));
-        if let Some(lcp) = &lc_path {
-            if let Ok(content) = fs::read_to_string(lcp) {
-                hours_played = parse_localconfig_playtime(&content, app_id);
-                last_played = parse_localconfig_lastplayed(&content, app_id);
+            // Tiempo jugado + última sesión: userdata/{steamid}/config/localconfig.vdf
+            // (una sola pasada por el archivo, que puede pesar varios MB).
+            let lc_path = base.join("userdata").join(&steamid).join("config").join("localconfig.vdf");
+            if let Ok(content) = fs::read_to_string(&lc_path) {
+                let (hours, last) = parse_localconfig_app(&content, app_id);
+                hours_played = hours;
+                last_played = last;
             }
         }
     }
@@ -346,9 +364,9 @@ pub fn get_details(app_id: &str) -> GameDetails {
     }
 }
 
-/// Busca el SteamID del usuario (el único directorio numérico bajo `userdata/`).
-fn find_steam_id() -> Option<String> {
-    let base = steam_base_dir()?;
+/// Busca el SteamID del usuario bajo `userdata/` de una base de Steam dada
+/// (el único directorio numérico de ≥17 dígitos).
+fn find_steam_id_in(base: &Path) -> Option<String> {
     let userdata = base.join("userdata");
     let Ok(entries) = fs::read_dir(&userdata) else { return None; };
     for entry in entries.flatten() {
@@ -360,63 +378,52 @@ fn find_steam_id() -> Option<String> {
     None
 }
 
-/// Devuelve la base de Steam (el directorio que contiene `steamapps/` + `userdata/`).
-fn steam_base_dir() -> Option<PathBuf> {
-    for lib in library_paths() {
-        // El directorio base es el padre de `steamapps`.
-        if lib.join("steamapps").is_dir() {
-            return Some(lib);
-        }
-    }
-    None
+/// Base de Steam dentro de una lista de librerías ya calculada: el primer
+/// directorio que contiene `steamapps/` (el padre de `steamapps` + `userdata`).
+fn base_dir_from(libs: &[PathBuf]) -> Option<PathBuf> {
+    libs.iter()
+        .find(|lib| lib.join("steamapps").is_dir())
+        .cloned()
 }
 
-/// Extrae `HoursOnRecord` del bloque de la app en localconfig.vdf.
-fn parse_localconfig_playtime(content: &str, app_id: &str) -> Option<f64> {
-    // Buscar la línea que contiene el appid y luego HoursOnRecord dentro del bloque.
-    let lines: Vec<&str> = content.lines().collect();
+/// Extrae del bloque de la app en localconfig.vdf, en una sola pasada
+/// (el archivo puede pesar varios MB; antes se recorría dos veces):
+/// devuelve (HoursOnRecord, LastPlayed). Misma lógica de bloque que las
+/// versiones anteriores: el appid abre el bloque y la primera `}` lo cierra.
+fn parse_localconfig_app(content: &str, app_id: &str) -> (Option<f64>, Option<i64>) {
+    // El needle se formatea UNA vez (antes se allocaba por cada línea).
+    let needle = format!("\"{app_id}\"");
     let mut in_app_block = false;
-    for line in &lines {
-        if line.contains(format!("\"{app_id}\"").as_str()) {
+    let mut hours = None;
+    let mut last = None;
+    for line in content.lines() {
+        if line.contains(&needle) {
             in_app_block = true;
             continue;
         }
-        if in_app_block {
-            let tokens = quoted_strings(line);
-            match tokens.as_slice() {
-                [key, value] if key == "HoursOnRecord" => { return value.parse().ok(); }
-                _ => {}
-            }
-            // Salir del bloque si encontramos el cierre.
-            if line.trim_end().ends_with('}') {
-                in_app_block = false;
-            }
-        }
-    }
-    None
-}
-
-/// Extrae `LastPlayed` (epoch) del bloque de la app en localconfig.vdf.
-fn parse_localconfig_lastplayed(content: &str, app_id: &str) -> Option<i64> {
-    let lines: Vec<&str> = content.lines().collect();
-    let mut in_app_block = false;
-    for line in &lines {
-        if line.contains(format!("\"{app_id}\"").as_str()) {
-            in_app_block = true;
+        if !in_app_block {
             continue;
         }
-        if in_app_block {
-            let tokens = quoted_strings(line);
-            match tokens.as_slice() {
-                [key, value] if key == "LastPlayed" => { return value.parse().ok(); }
-                _ => {}
+        let tokens = quoted_strings(line);
+        match tokens.as_slice() {
+            [key, value] if key == "HoursOnRecord" => {
+                if hours.is_none() { hours = value.parse().ok(); }
             }
-            if line.trim_end().ends_with('}') {
-                in_app_block = false;
+            [key, value] if key == "LastPlayed" => {
+                if last.is_none() { last = value.parse().ok(); }
             }
+            _ => {}
+        }
+        // Salir del bloque si encontramos el cierre; si ya tengo ambos
+        // datos, no hace falta seguir recorriendo el archivo.
+        if line.trim_end().ends_with('}') {
+            if hours.is_some() && last.is_some() {
+                break;
+            }
+            in_app_block = false;
         }
     }
-    None
+    (hours, last)
 }
 
 // Nota: la URL del arte (CDN de Steam) vive en el frontend (ui/app.js),
@@ -476,6 +483,27 @@ mod tests {
         "#;
         let (_, _, installed) = parse_acf(acf).unwrap();
         assert!(!installed);
+    }
+
+    #[test]
+    fn parsea_localconfig_tiempo_y_sesion() {
+        let lc = r#"
+"76561198000000000"
+{
+	"0"
+	{
+		"1245620"
+		{
+			"AppName"		"ELDEN RING"
+			"HoursOnRecord"	"12.5"
+			"LastPlayed"	"1700000000"
+		}
+	}
+}
+"#;
+        let (hours, last) = parse_localconfig_app(lc, "1245620");
+        assert_eq!(hours, Some(12.5));
+        assert_eq!(last, Some(1700000000));
     }
 
     #[test]

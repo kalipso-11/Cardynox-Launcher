@@ -706,7 +706,7 @@ function layout(scrollSlot) {
   }
 
   const current = filtered[active];
-  activeName.textContent = current ? current.name : "Sin resultados";
+  activeName.textContent = current ? current.name : t("noResults");
   document.getElementById("btn-play").disabled = !current;
   // Flechas prev/next: solo navegan si hay 2+ juegos (con 0/1 no tiene sentido).
   const navDisabled = filtered.length < 2;
@@ -763,7 +763,7 @@ function startAutoAnimate() {
         active = centerIdx;
         // Actualizar el nombre activo y el botón play
         const current = filtered[active];
-        activeName.textContent = current ? current.name : "Sin resultados";
+        activeName.textContent = current ? current.name : t("noResults");
         document.getElementById("btn-play").disabled = !current;
       }
       // Posición continua del centro en unidades de tarjeta para el layout.
@@ -1017,7 +1017,6 @@ function bindEvents() {
   document.getElementById("add-reset-cover")?.addEventListener("click", resetAddCover);
   document.getElementById("add-name")?.addEventListener("input", updateAddConfirm);
   document.getElementById("add-cover-file")?.addEventListener("change", onAddCoverFile);
-    // Opciones (binding anterior, retirado). próximamente (por ahora está en el menú de la bandeja).", true));
 
   // Overlay de detalles: cerrar.
   document.getElementById("btn-close-details").addEventListener("click", hideDetails);
@@ -1072,7 +1071,7 @@ function bindEvents() {
     const file = e.target.files?.[0];
     if (!file || !detailsGame) return;
     if (!/image\/(png|jpeg|gif|webp)/.test(file.type)) {
-      setStatus(t("fmtError"), true);
+      setStatus(t("fmtErr"), true);
       e.target.value = "";
       return;
     }
@@ -1108,7 +1107,7 @@ function bindEvents() {
       }
       setStatus(tf("coverUpdated", { name: detailsGame.name }), true);
     } catch (err) {
-      setStatus(tf("coverSaveError", { err }), true);
+      setStatus(tf("coverSaveErr", { err }), true);
     }
     e.target.value = "";
   });
@@ -1156,7 +1155,7 @@ function bindEvents() {
       }
       setStatus(t("coverRemoved"), true);
     } catch (err) {
-      setStatus(tf("coverRemoveError", { err }), true);
+      setStatus(tf("coverRemoveErr", { err }), true);
     }
   });
 
@@ -1450,7 +1449,7 @@ async function saveRename() {
     btn.classList.add("saved");
     setTimeout(() => btn.classList.remove("saved"), 1200);
   } catch (err) {
-    setStatus(tf("renameError", { err }), true);
+    setStatus(tf("renameErr", { err }), true);
   }
 }
 
@@ -1466,7 +1465,7 @@ async function saveLaunchArgs() {
     btn.classList.add("saved");
     setTimeout(() => btn.classList.remove("saved"), 1200);
   } catch (err) {
-    setStatus(tf("argsSaveError", { err }), true);
+    setStatus(tf("argsSaveErr", { err }), true);
   }
 }
 
@@ -1500,7 +1499,7 @@ async function confirmRemoveGame() {
     layout();
     setStatus(tf("removedGame", { name }), true);
   } catch (err) {
-    setStatus(tf("removeError", { err }), true);
+    setStatus(tf("removeErr", { err }), true);
   }
 }
 
@@ -1524,7 +1523,7 @@ async function applyExe(exe) {
     btn.classList.add("saved");
     setTimeout(() => btn.classList.remove("saved"), 1200);
   } catch (err) {
-    setStatus(tf("pathChangeError", { err }), true);
+    setStatus(tf("pathChangeErr", { err }), true);
   }
 }
 
@@ -1539,7 +1538,7 @@ async function pickAndSetExe() {
     const exe = await invoke("pick_exe", { initialDir: dir || null }); // ruta, o null si se canceló.
     if (exe) await applyExe(exe);
   } catch (err) {
-    setStatus(tf("pickerError", { err }), true);
+    setStatus(tf("pickerErr", { err }), true);
   }
 }
 
@@ -1626,7 +1625,7 @@ async function pickAddExe() {
     const exe = await invoke("pick_exe"); // ruta, o null si se canceló.
     if (exe) setAddExe(exe);
   } catch (err) {
-    setStatus(tf("pickerError", { err }), true);
+    setStatus(tf("pickerErr", { err }), true);
   }
 }
 
@@ -1635,7 +1634,7 @@ function onAddCoverFile(e) {
   const file = e.target.files?.[0];
   if (!file) return;
   if (!/image\/(png|jpeg|gif|webp)/.test(file.type)) {
-    setStatus(t("fmtError"), true);
+    setStatus(t("fmtErr"), true);
     e.target.value = "";
     return;
   }
@@ -1648,7 +1647,7 @@ function onAddCoverFile(e) {
     document.getElementById("add-art-fallback").classList.add("hidden");
     document.getElementById("add-reset-cover").hidden = false;
   };
-  reader.onerror = () => setStatus(t("imgReadError"), true);
+  reader.onerror = () => setStatus(t("imgReadErr"), true);
   reader.readAsDataURL(file);
   e.target.value = "";
 }
@@ -1716,7 +1715,7 @@ async function confirmAddGame() {
     }
     closeAddOverlay();
   } catch (err) {
-    setStatus(tf("addError", { err }), true);
+    setStatus(tf("addErr", { err }), true);
     updateAddConfirm(); // deja el botón en su estado correcto para reintentar
   }
 }
