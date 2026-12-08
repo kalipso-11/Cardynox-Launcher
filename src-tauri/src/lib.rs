@@ -9,8 +9,8 @@ use std::time::Duration;
 use tauri::{
     menu::{CheckMenuItem, CheckMenuItemBuilder, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, LogicalPosition, LogicalSize, Manager, WebviewWindow, WebviewWindowBuilder,
-    WebviewUrl, Wry,
+    Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow,
+    WebviewWindowBuilder, WebviewUrl, Wry,
 };
 
 // ---------------------------------------------------------------------------
@@ -1200,10 +1200,17 @@ struct GadgetConfig {
     pos_x: Option<f64>,
     #[serde(default)]
     pos_y: Option<f64>,
-    /// Posiciones por monitor: clave = "x,y" del monitor, valor = (pos_x, pos_y) del gadget.
-    /// Permite recordar la posición en cada monitor/display por separado.
+    /// Posiciones por monitor: clave = identidad estable del monitor, valor
+    /// = (pos_x, pos_y) del gadget en PÍXELES FÍSICOS. Guardar en físicos
+    /// evita la ambigüedad de escala al cruzar monitores con distinto DPI
+    /// (el bug "se va mas a la izquierda" al pasar de 2K a 4K).
     #[serde(default)]
     monitor_positions: HashMap<String, (f64, f64)>,
+    /// Clave del último monitor donde el gadget fue usado/posicionado. Al
+    /// arrancar, si la ventana se creó en otro monitor (el primario) y este
+    /// monitor tiene posición guardada, se mueve allí.
+    #[serde(default)]
+    last_monitor: Option<String>,
     /// Nombre del color de acento del gadget (uno de ACCENT_NAMES; default
     /// violeta). Configs viejas sin el campo deserializan a "" y load_config
     /// lo sanitiza al default.
@@ -1270,6 +1277,7 @@ impl Default for GadgetConfig {
             pos_x: None,
             pos_y: None,
             monitor_positions: HashMap::new(),
+            last_monitor: None,
             accent: ACCENT_NAMES[0].to_string(),
             renames: HashMap::new(),
             covers: HashMap::new(),
@@ -1745,88 +1753,152 @@ fn set_size_pct(pct: f64, app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Obtiene la clave del monitor actual (basada en la posición del monitor).
-fn get_monitor_key(window: &WebviewWindow) -> Option<String> {
-    let monitor = window.current_monitor().ok()??;
-    let pos = monitor.position();
-    Some(format!("{},{}", pos.x, pos.y))
+/// Identidad estable del monitor: posición física + resolución. Se usa como
+/// clave en `monitor_positions`. Las coordenadas son FÍSICAS a propósito:
+/// las lógicas dependen de la escala del monitor en el que se leen y
+/// causaban el bug de posición al cruzar monitores con distinto DPI.
+fn monitor_key_of(m: &tauri::Monitor) -> String {
+    let p = m.position();
+    let s = m.size();
+    format!("{},{},{}x{}", p.x, p.y, s.width, s.height)
 }
 
-/// Guarda la posición actual de la ventana en config (por monitor).
+/// Clave del monitor donde está actualmente la ventana (None si no se puede
+/// determinar).
+fn current_monitor_key(window: &WebviewWindow) -> Option<String> {
+    window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| monitor_key_of(&m))
+}
+
+/// Guarda la posición actual de la ventana en config, en PÍXELES FÍSICOS,
+/// etiquetada con el monitor donde está y marcándola como último monitor
+/// usado. Físicos y no lógicos: un valor lógico depende de la escala del
+/// monitor en que se guardó, y al restaurarlo en otro monitor (2K ↔ 4K con
+/// distinto DPI) el gadget terminaba desplazado ("más a la izquierda").
 fn save_window_position(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        if let (Ok(pos), Ok(scale)) = (window.outer_position(), window.scale_factor()) {
-            if scale > 0.0 {
-                let mut cfg = load_config(app);
-                let px = pos.x as f64 / scale;
-                let py = pos.y as f64 / scale;
-                // Guardar en el campo legacy (para compatibilidad)
-                cfg.pos_x = Some(px);
-                cfg.pos_y = Some(py);
-                // Guardar por monitor
-                if let Some(key) = get_monitor_key(&window) {
-                    cfg.monitor_positions.insert(key, (px, py));
-                }
-                save_config(app, &cfg);
+        if let Ok(pos) = window.outer_position() {
+            let mut cfg = load_config(app);
+            let px = pos.x as f64;
+            let py = pos.y as f64;
+            // Campo legacy (compat con versiones anteriores).
+            cfg.pos_x = Some(px);
+            cfg.pos_y = Some(py);
+            if let Some(key) = current_monitor_key(&window) {
+                cfg.monitor_positions.insert(key.clone(), (px, py));
+                cfg.last_monitor = Some(key);
             }
+            save_config(app, &cfg);
         }
     }
 }
 
-/// Verifica si una posición está dentro de algún monitor (al menos 100px visibles).
+/// Verifica si una posición (en píxeles FÍSICOS) está dentro de algún monitor
+/// (al menos 100px visibles).
 fn is_position_valid(window: &WebviewWindow, px: f64, py: f64) -> bool {
     let monitors = window.available_monitors().unwrap_or_default();
     monitors.iter().any(|m| {
         let mpos = m.position();
-        let mscale = m.scale_factor();
-        let ms = mscale.max(0.1);
-        let mx = mpos.x as f64 / ms;
-        let my = mpos.y as f64 / ms;
-        let mw = m.size().width as f64 / ms;
-        let mh = m.size().height as f64 / ms;
+        let mx = mpos.x as f64;
+        let my = mpos.y as f64;
+        let mw = m.size().width as f64;
+        let mh = m.size().height as f64;
         px < mx + mw - 100.0 && px + 100.0 > mx && py < my + mh - 100.0 && py + 100.0 > my
     })
 }
 
-/// Al arrancar: restaura la posición guardada para el monitor actual;
-/// si no hay, usa la posición legacy; si no es válida, centra en el primario.
+/// Al arrancar: devuelve el gadget a la posición guardada en píxeles físicos.
+/// Orden: (1) monitor último usado —aunque la ventana se haya creado en el
+/// primario—, (2) monitor actual, (3) legacy, (4) centrar en el monitor
+/// ACTUAL (no necesariamente el primario).
 fn restore_position(window: &WebviewWindow) {
     let app = window.app_handle();
     let cfg = load_config(app);
+    let cur_key = current_monitor_key(window);
+    let monitors = window.available_monitors().unwrap_or_default();
 
-    // 1) Intentar posición por monitor actual
-    if let Some(key) = get_monitor_key(window) {
-        if let Some(&(px, py)) = cfg.monitor_positions.get(&key) {
+    // 1) Posición del último monitor usado → moverse allí, SOLO si ese
+    //    monitor sigue conectado. Si no, su posición podría ser "válida" en
+    //    el monitor actual (ej: coordenadas del 2K caen dentro del 4K) y el
+    //    gadget quedaría desplazado en el monitor equivocado.
+    if let Some(lk) = cfg.last_monitor.as_deref() {
+        let connected = monitors.iter().any(|m| monitor_key_of(m) == lk);
+        if connected {
+            if let Some(&(px, py)) = cfg.monitor_positions.get(lk) {
+                if is_position_valid(window, px, py) {
+                    let _ = window.set_position(PhysicalPosition::new(px as i32, py as i32));
+                    return;
+                }
+            }
+        }
+    }
+
+    // 2) Posición guardada para el monitor actual.
+    if let Some(key) = cur_key.as_deref() {
+        if let Some(&(px, py)) = cfg.monitor_positions.get(key) {
             if is_position_valid(window, px, py) {
-                let _ = window.set_position(LogicalPosition::new(px, py));
+                let _ = window.set_position(PhysicalPosition::new(px as i32, py as i32));
                 return;
             }
         }
     }
 
-    // 2) Fallback: posición legacy
+    // 3) Fallback legacy (configs viejos guardaban lógicos; se interpretan
+    //    como físicos: aproximado, pero mejor que nada).
     if let (Some(px), Some(py)) = (cfg.pos_x, cfg.pos_y) {
         if is_position_valid(window, px, py) {
-            let _ = window.set_position(LogicalPosition::new(px, py));
+            let _ = window.set_position(PhysicalPosition::new(px as i32, py as i32));
             return;
         }
     }
 
-    // 3) Fallback final: centrar en el monitor primario
-    if let (Ok(Some(monitor)), Ok(scale)) = (window.primary_monitor(), window.scale_factor()) {
-        if scale > 0.0 {
-            let mx = monitor.position().x as f64 / scale;
-            let my = monitor.position().y as f64 / scale;
-            let mw = monitor.size().width as f64 / scale;
-            let mh = monitor.size().height as f64 / scale;
-            let size = window.outer_size().unwrap_or_default();
-            let sw = size.width as f64 / scale;
-            let sh = size.height as f64 / scale;
-            let _ = window.set_position(LogicalPosition::new(
-                mx + (mw - sw) / 2.0,
-                my + (mh - sh) / 2.0,
-            ));
+    // 4) Fallback final: centrar en el monitor actual.
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let p = monitor.position();
+        let s = monitor.size();
+        let size = window.outer_size().unwrap_or_default();
+        let x = p.x as f64 + (s.width as f64 - size.width as f64) / 2.0;
+        let y = p.y as f64 + (s.height as f64 - size.height as f64) / 2.0;
+        let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+    }
+}
+
+/// Restaura la posición guardada para un monitor concreto (su clave). Si la
+/// aplica, además lo marca como último monitor usado. Devuelve `true` si
+/// colocó la ventana en una posición guardada. Se usa cuando la ventana
+/// cambia de monitor en caliente (p. ej. DisplaySwitch /external ↔ /internal):
+/// Windows la deposite en una posición arbitraria y hay que devolverla a la
+/// que el usuario dejó en el monitor destino, en vez de guardar esa posición.
+fn restore_position_for_key(
+    app: &tauri::AppHandle,
+    window: &WebviewWindow,
+    key: Option<&str>,
+) -> bool {
+    let Some(key) = key else { return false };
+    let mut cfg = load_config(app);
+    if let Some(&(px, py)) = cfg.monitor_positions.get(key) {
+        if is_position_valid(window, px, py) {
+            let _ = window.set_position(PhysicalPosition::new(px as i32, py as i32));
+            cfg.last_monitor = Some(key.to_string());
+            save_config(app, &cfg);
+            return true;
         }
+    }
+    false
+}
+
+/// Centra la ventana en el monitor en el que está actualmente (físico).
+fn center_on_current_monitor(window: &WebviewWindow) {
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let p = monitor.position();
+        let s = monitor.size();
+        let size = window.outer_size().unwrap_or_default();
+        let x = p.x as f64 + (s.width as f64 - size.width as f64) / 2.0;
+        let y = p.y as f64 + (s.height as f64 - size.height as f64) / 2.0;
+        let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
     }
 }
 
@@ -2379,6 +2451,21 @@ pub fn run() {
                 // Restaura posición guardada (o centra si no hay / off-screen).
                 restore_position(&window);
 
+                // Estado compartido para detectar cambios de monitor en caliente
+                // (p. ej. DisplaySwitch /external ↔ /internal, que deposite la
+                // ventana en otro monitor sin reiniciar la app):
+                // (clave del monitor donde quedó la ventana, timestamp en ms
+                // hasta el que se suprime el guardado tras restaurar). Se
+                // inicializa con el monitor resultante del restore inicial.
+                let mon_state = std::sync::Arc::new(std::sync::Mutex::new((
+                    None::<String>,
+                    0u64,
+                )));
+                {
+                    let mut st = mon_state.lock().unwrap();
+                    st.0 = current_monitor_key(&window);
+                }
+
                 // FIX (bug: el gadget se achica al cambiar de Hz 60→120): Windows trata
                 // al 4K como "otro monitor" y redimensiona la ventana física. Sin esto,
                 // el frontend (applyUiScale) achica el contenido y se acumula en cada
@@ -2421,6 +2508,14 @@ pub fn run() {
                 // completo en CADA evento Moved (60–125 escrituras/seg durante
                 // un drag); ahora hay una sola escritura por drag y la posición
                 // final queda garantizada (el worker drena hasta el silencio).
+                //
+                // FIX (DisplaySwitch /external ↔ /internal): al conmutar
+                // monitores Windows deposite la ventana en otro monitor y el
+                // Moved resultante guardaba ESA posición transitoria sobre la
+                // buena del monitor destino. El worker ahora compara la clave
+                // del monitor actual con la última conocida: si cambió, no
+                // guarda — restaura la posición guardada para el monitor
+                // destino (o lo centra si es la primera vez que lo pisa).
                 {
                     let (tx, rx) = std::sync::mpsc::channel::<()>();
                     {
@@ -2431,6 +2526,7 @@ pub fn run() {
                         });
                     }
                     let h3 = apph.clone();
+                    let ms = mon_state.clone();
                     std::thread::Builder::new()
                         .stack_size(64 * 1024)
                         .spawn(move || {
@@ -2439,12 +2535,45 @@ pub fn run() {
                                 if rx.recv().is_err() {
                                     return;
                                 }
-                                // Drena eventos hasta 250ms de silencio → guarda
-                                // la posición final, no las intermedias.
+                                // Drena eventos hasta 250ms de silencio → la
+                                // posición ya es estable, no las intermedias.
                                 while rx
                                     .recv_timeout(std::time::Duration::from_millis(250))
                                     .is_ok()
                                 {}
+                                let now_ms = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0);
+                                let Some(win) = h3.get_webview_window("main") else {
+                                    continue;
+                                };
+                                let Some(cur_key) = current_monitor_key(&win) else {
+                                    continue;
+                                };
+                                let Ok(mut st) = ms.lock() else {
+                                    continue;
+                                };
+                                if st.0.as_deref() != Some(cur_key.as_str()) {
+                                    // La ventana cambió de monitor (cambio de
+                                    // topología en caliente): devolverla a la
+                                    // posición guardada para el monitor destino
+                                    // en vez de guardar la que impuso Windows.
+                                    st.0 = Some(cur_key.clone());
+                                    st.1 = now_ms.saturating_add(800);
+                                    drop(st);
+                                    if !restore_position_for_key(&h3, &win, Some(&cur_key)) {
+                                        center_on_current_monitor(&win);
+                                    }
+                                    continue;
+                                }
+                                if now_ms < st.1 {
+                                    // Ventana de supresión tras un cambio de
+                                    // monitor: los Moved del propio re-posiciona
+                                    // no deben sobrescribir nada.
+                                    continue;
+                                }
+                                drop(st);
                                 save_window_position(&h3);
                             }
                         })
