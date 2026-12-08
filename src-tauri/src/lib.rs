@@ -24,25 +24,86 @@ use tauri::{
 ///
 /// `skipTaskbar` de Tauri solo quita el botón de la barra de tareas
 /// (`ITaskbarList::DeleteTab`); este flag es lo que realmente la saca de "Apps".
+///
+/// OJO: tao reescribe el ex-style COMPLETO cada vez que cambian los flags de
+/// ventana — `show()`/`hide()`/minimizar disparan `SetWindowLongW(GWL_EXSTYLE,
+/// ...)` (tao `window_state.rs`), lo que BORRA el TOOLWINDOW y re-agrega
+/// `WS_EX_APPWINDOW` (la ventana no tiene padre → flag ON_TASKBAR siempre).
+/// Esa reescritura ocurre en el event loop de tao ENTRE mensajes de ventana
+/// (no se puede interceptar con un mensaje puntual: verificado que no llega
+/// `WM_WINDOWPOSCHANGED` después). Por eso el guard re-afirma el estilo en
+/// CADA mensaje que recibe el wndproc (read+compare barato) y además hay un
+/// timer de respaldo (500 ms) para el caso de ventana idle sin mensajes.
 #[cfg(windows)]
 mod win32_window_style {
     use std::ffi::c_void;
+    use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicPtr, Ordering};
 
+    const GWL_WNDPROC: i32 = -4;
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    const WS_EX_APPWINDOW: isize = 0x0004_0000;
+    const STYLE_TIMER_ID: usize = 0xC4DD;
+    const STYLE_TIMER_MS: u32 = 500;
+
+    type WndProc = unsafe extern "system" fn(*mut c_void, u32, isize, isize) -> isize;
 
     #[link(name = "user32")]
     extern "C" {
         fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
         fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, value: isize) -> isize;
+        fn SetTimer(hwnd: *mut c_void, id: usize, ms: u32, cb: *mut c_void) -> usize;
+        fn CallWindowProcW(
+            prev: WndProc,
+            hwnd: *mut c_void,
+            msg: u32,
+            wp: isize,
+            lp: isize,
+        ) -> isize;
     }
 
-    /// Aplica `WS_EX_TOOLWINDOW` a la ventana de Tauri.
+    /// Wndproc original (tao lo usa GWL_USERDATA para su propio estado, así
+    /// que el original se guarda acá, no en el UserData).
+    static ORIG_WNDPROC: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+
+    /// Re-afirma el ex-style "gadget": TOOLWINDOW puesto, APPWINDOW fuera.
+    /// Idempotente: solo escribe si el estilo difiere (lectura+compare por
+    /// mensaje es despreciable).
+    unsafe fn enforce_style(hwnd: *mut c_void) {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let fixed = (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+        if fixed != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, fixed);
+        }
+    }
+
+    unsafe extern "system" fn style_guard(hwnd: *mut c_void, msg: u32, wp: isize, lp: isize) -> isize {
+        // Re-afirma antes de cada mensaje: si tao reescribió el estilo entre
+        // mensajes (show/hide/minimizar), esto lo corrige apenas llega el
+        // siguiente mensaje. El timer cubre el caso idle.
+        enforce_style(hwnd);
+        let orig: WndProc = std::mem::transmute(ORIG_WNDPROC.load(Ordering::Relaxed));
+        CallWindowProcW(orig, hwnd, msg, wp, lp)
+    }
+
+    /// Aplica `WS_EX_TOOLWINDOW` (y quita `WS_EX_APPWINDOW`) a la ventana de
+    /// Tauri, y deja un guard (subclass + timer) que lo re-afirma siempre.
     pub fn apply(window: &tauri::WebviewWindow) {
         if let Ok(hwnd) = window.hwnd() {
+            let h = hwnd.0;
             unsafe {
-                let style = GetWindowLongPtrW(hwnd.0, GWL_EXSTYLE);
-                SetWindowLongPtrW(hwnd.0, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW);
+                enforce_style(h);
+                // Subclass + timer (una sola vez por proceso). Si algo falla
+                // (orig=0), queda al menos el estilo aplicado una vez.
+                if ORIG_WNDPROC.load(Ordering::Relaxed).is_null() {
+                    let orig = GetWindowLongPtrW(h, GWL_WNDPROC);
+                    if orig != 0 {
+                        ORIG_WNDPROC.store(orig as *mut c_void, Ordering::Relaxed);
+                        SetWindowLongPtrW(h, GWL_WNDPROC, style_guard as WndProc as isize);
+                        SetTimer(h, STYLE_TIMER_ID, STYLE_TIMER_MS, null_mut());
+                    }
+                }
             }
         }
     }
