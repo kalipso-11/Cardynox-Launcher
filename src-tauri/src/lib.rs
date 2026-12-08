@@ -1963,6 +1963,58 @@ fn center_on_current_monitor(window: &WebviewWindow) {
     }
 }
 
+/// FIX (bug: al encender en el 2K y conmutar al 4K el gadget quedaba "chico" y
+/// más a la izquierda hasta mover el slider de tamaño): al conmutar monitores
+/// en caliente (DisplaySwitch /external ↔ /internal, Win+P) Windows NO siempre
+/// mueve la ventana — si la posición cae dentro del monitor nuevo, no se genera
+/// evento Moved — y el WM_DPICHANGED que tao procesa puede no redimensionar
+/// (p. ej. con "Mostrar contenido de ventana mientras se arrastra" desactivado).
+/// Resultado: la ventana conservaba el tamaño físico y la posición del monitor
+/// anterior ("chico" en el 4K al 150%, desplazado a la izquierda).
+///
+/// Esta función compara la clave del monitor actual con la última registrada en
+/// `mon_state`; si cambió, devuelve la posición guardada para el monitor destino
+/// (o centra si no existe) y RE-APLICA el tamaño intencionado recalculado contra
+/// el monitor/DPI nuevos. Idempotente: si el monitor no cambió, no hace nada.
+/// Segura desde varios hilos (evento ScaleFactorChanged + worker): la decisión
+/// de actuar se toma bajo lock, así que solo un hilo hace el trabajo. Devuelve
+/// `true` si detectó cambio de monitor y actuó.
+fn reconcile_monitor(
+    app: &tauri::AppHandle,
+    mon_state: &std::sync::Mutex<(Option<String>, u64)>,
+) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    let Some(cur_key) = current_monitor_key(&window) else {
+        return false;
+    };
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    {
+        let Ok(mut st) = mon_state.lock() else {
+            return false;
+        };
+        if st.0.as_deref() == Some(cur_key.as_str()) {
+            return false; // mismo monitor: nada que reconciliar
+        }
+        st.0 = Some(cur_key.clone());
+        // Suprime el guardado de posiciones transitorias tras restaurar.
+        st.1 = now_ms.saturating_add(800);
+    }
+    // Posición: la guardada para el monitor destino (o centrar si no existe).
+    if !restore_position_for_key(app, &window, Some(&cur_key)) {
+        center_on_current_monitor(&window);
+    }
+    // Tamaño: recalculado contra el monitor/DPI nuevos. Sin esto la ventana
+    // quedaba con el tamaño físico del monitor anterior.
+    let pct = load_config(app).size_pct;
+    apply_intended_size(&window, pct);
+    true
+}
+
 fn apply_accent(app: &tauri::AppHandle, state: &MenuState, idx: usize) {
     let mut cfg = load_config(app);
     cfg.accent = ACCENT_NAMES[idx].to_string();
@@ -2532,33 +2584,46 @@ pub fn run() {
                 // el frontend (applyUiScale) achica el contenido y se acumula en cada
                 // cambio. Re-aplicamos el tamaño intencionado ante cada resize de la
                 // ventana, con tolerancia de 4px lógicos (evita loop) y debounce 200ms.
+                //
+                // FIX (bug: encender en 2K y pasar al 4K dejaba el gadget "chico" y más
+                // a la izquierda): además, ante ScaleFactorChanged (WM_DPICHANGED: cambio
+                // de DPI/monitor en caliente) reconciliamos posición + tamaño de inmediato,
+                // porque Windows puede no mover la ventana y tao puede no redimensionarla.
                 let apph = app.handle();
                 let last_fix = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
                 {
                     let h2 = apph.clone();
                     let lf = last_fix.clone();
+                    let ms2 = mon_state.clone();
                     window.on_window_event(move |event| {
-                        let tauri::WindowEvent::Resized(phys) = event else { return };
-                        let now_ms = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() as u64)
-                            .unwrap_or(0);
-                        if now_ms.saturating_sub(lf.load(std::sync::atomic::Ordering::Relaxed)) < 200 {
-                            return;
-                        }
-                        let Some(win) = h2.get_webview_window("main") else { return };
-                        let pct = load_config(&h2).size_pct;
-                        let (Ok(scale), Some((w, h))) =
-                            (win.scale_factor(), intended_logical_size(&win, pct)) else { return };
-                        if !(scale > 0.0) {
-                            return;
-                        }
-                        let cw = phys.width as f64 / scale;
-                        let ch = phys.height as f64 / scale;
-                        if (cw - w).abs() > 4.0 || (ch - h).abs() > 4.0 {
-                            let _ = win.set_size(LogicalSize::new(w, h));
-                            lf.store(now_ms, std::sync::atomic::Ordering::Relaxed);
-                            log_size_correction(&h2, now_ms, cw, ch, w, h, scale);
+                        match event {
+                            tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                                reconcile_monitor(&h2, &ms2);
+                            }
+                            tauri::WindowEvent::Resized(phys) => {
+                                let now_ms = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis() as u64)
+                                    .unwrap_or(0);
+                                if now_ms.saturating_sub(lf.load(std::sync::atomic::Ordering::Relaxed)) < 200 {
+                                    return;
+                                }
+                                let Some(win) = h2.get_webview_window("main") else { return };
+                                let pct = load_config(&h2).size_pct;
+                                let (Ok(scale), Some((w, h))) =
+                                    (win.scale_factor(), intended_logical_size(&win, pct)) else { return };
+                                if !(scale > 0.0) {
+                                    return;
+                                }
+                                let cw = phys.width as f64 / scale;
+                                let ch = phys.height as f64 / scale;
+                                if (cw - w).abs() > 4.0 || (ch - h).abs() > 4.0 {
+                                    let _ = win.set_size(LogicalSize::new(w, h));
+                                    lf.store(now_ms, std::sync::atomic::Ordering::Relaxed);
+                                    log_size_correction(&h2, now_ms, cw, ch, w, h, scale);
+                                }
+                            }
+                            _ => {}
                         }
                     });
                 }
@@ -2577,6 +2642,13 @@ pub fn run() {
                 // del monitor actual con la última conocida: si cambió, no
                 // guarda — restaura la posición guardada para el monitor
                 // destino (o lo centra si es la primera vez que lo pisa).
+                //
+                // FIX (bug: encender en 2K y pasar al 4K dejaba el gadget chico
+                // y desplazado): el worker además hace tick cada 1s y llama a
+                // reconcile_monitor (posición + tamaño). Windows a veces NO
+                // mueve la ventana al conmutar (posición aún válida en el
+                // monitor nuevo → no hay Moved que despierte al worker); el
+                // tick la reconcilia en ≤1s aunque no llegue ningún evento.
                 {
                     let (tx, rx) = std::sync::mpsc::channel::<()>();
                     {
@@ -2592,49 +2664,47 @@ pub fn run() {
                         .stack_size(64 * 1024)
                         .spawn(move || {
                             loop {
-                                // Bloquea hasta el primer Moved de un drag.
-                                if rx.recv().is_err() {
-                                    return;
+                                // Espera un Moved; si no llega en 1s, revisa
+                                // igual el monitor (respaldo para cambios de
+                                // topología que no generan ningún evento).
+                                let got_moved = match rx.recv_timeout(std::time::Duration::from_millis(1000)) {
+                                    Ok(()) => true,
+                                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+                                    Err(_) => return, // canal cerrado (shutdown)
+                                };
+                                if got_moved {
+                                    // Drena eventos hasta 250ms de silencio → la
+                                    // posición ya es estable, no las intermedias.
+                                    while rx
+                                        .recv_timeout(std::time::Duration::from_millis(250))
+                                        .is_ok()
+                                    {}
                                 }
-                                // Drena eventos hasta 250ms de silencio → la
-                                // posición ya es estable, no las intermedias.
-                                while rx
-                                    .recv_timeout(std::time::Duration::from_millis(250))
-                                    .is_ok()
-                                {}
+                                // Cambio de monitor (con o sin Moved): reconciliar
+                                // posición + tamaño. Idempotente; si el monitor no
+                                // cambió, devuelve false sin tocar nada.
+                                if reconcile_monitor(&h3, &ms) {
+                                    continue;
+                                }
+                                if !got_moved {
+                                    // Tick de respaldo sin cambios: no guardar.
+                                    continue;
+                                }
+                                // Moved sin cambio de monitor → drag normal:
+                                // guardar la posición, salvo dentro de la ventana
+                                // de supresión tras un cambio de monitor (los Moved
+                                // del propio re-posiciona no deben sobrescribir).
                                 let now_ms = std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .map(|d| d.as_millis() as u64)
                                     .unwrap_or(0);
-                                let Some(win) = h3.get_webview_window("main") else {
-                                    continue;
+                                let suppress = {
+                                    let Ok(st) = ms.lock() else { continue };
+                                    now_ms < st.1
                                 };
-                                let Some(cur_key) = current_monitor_key(&win) else {
-                                    continue;
-                                };
-                                let Ok(mut st) = ms.lock() else {
-                                    continue;
-                                };
-                                if st.0.as_deref() != Some(cur_key.as_str()) {
-                                    // La ventana cambió de monitor (cambio de
-                                    // topología en caliente): devolverla a la
-                                    // posición guardada para el monitor destino
-                                    // en vez de guardar la que impuso Windows.
-                                    st.0 = Some(cur_key.clone());
-                                    st.1 = now_ms.saturating_add(800);
-                                    drop(st);
-                                    if !restore_position_for_key(&h3, &win, Some(&cur_key)) {
-                                        center_on_current_monitor(&win);
-                                    }
+                                if suppress {
                                     continue;
                                 }
-                                if now_ms < st.1 {
-                                    // Ventana de supresión tras un cambio de
-                                    // monitor: los Moved del propio re-posiciona
-                                    // no deben sobrescribir nada.
-                                    continue;
-                                }
-                                drop(st);
                                 save_window_position(&h3);
                             }
                         })
