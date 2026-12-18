@@ -8,6 +8,18 @@
 
 **Cardynox Launcher** is an ultra-lightweight desktop game launcher: a transparent, frameless widget that lives on your desktop, stays in the background of your screen and keeps all your games — Steam, Epic, or anywhere else — one click away. Built with **Rust + Tauri**, it idles at ~10 MB of RAM, launches instantly, and never gets in the way until you need it.
 
+> **Super lightweight** — ~10 MB of RAM, instant launch, single small executable.
+> **Automatic covers with SteamGridDB** — connect your free API key once and the launcher downloads, caches and shows cover art for every game in your library on its own. No manual work, ever.
+
+### What's new in 1.7.0
+
+- **5 languages**: Spanish, English, Portuguese, Japanese and Chinese — the entire UI, menus and even window titles switch live.
+- **First-run welcome** with the launcher logo and a one-click path into settings.
+- **Opaque mode**: oval glow background without transparency, for maximum readability.
+- **Auto-cleanup**: blocked games whose folder no longer exists are pruned from the list automatically.
+- **Automatic covers** configured from a single button in the new settings window.
+- **Settings window**: live language switch, per-item UI hiding, excluded folders, SGDB and blocked-games panels.
+
 ### Features
 
 **Desktop widget**
@@ -42,12 +54,12 @@
 
 **System tray**
 - **Opacity** (5 levels, doesn't affect text/covers), **accent color** (10 options)
-- **Language**: English / Spanish — every UI string and menu, switched live
+- **Language**: Spanish, English, Portuguese, Japanese, Chinese — every UI string, menu and window title, switched live
 - **Hide UI**: toggle individual pieces (drag handle, filter button, bottom buttons, game counter, navigation arrows)
 - Show/hide the whole gadget · **Start with Windows** · Quit
 
 **Light & safe by design**
-- ~10 MB RAM running · ~11.6 MB executable · 2.6 MB installer
+- ~10 MB RAM running · ~11.6 MB executable · 2.9 MB installer
 - Single instance only; no background services
 - All data is local: `%APPDATA%\com.cardynox.launcher` (`cardynox.json` config + `covers/`)
 
@@ -70,6 +82,18 @@ cargo tauri build            # NSIS installer → target/release/bundle/nsis/
 ## Español
 
 **Cardynox Launcher** es un launcher de juegos ultraligero: un widget transparente y sin bordes que vive en tu escritorio, permanece al fondo de la pantalla y mantiene todos tus juegos — Steam, Epic o donde los tengas — a un clic de distancia. Hecho con **Rust + Tauri**, ocupa ~10 MB de RAM en reposo, arranca al instante y no se mete en el medio hasta que lo necesitás.
+
+> **Súper liviano** — ~10 MB de RAM, arranque instantáneo, un solo ejecutable chico.
+> **Portadas automáticas con SteamGridDB** — conectá tu API key gratuita una vez y el launcher descarga, guarda en caché y muestra las portadas de TODOS los juegos de tu biblioteca solo, sin trabajo manual.
+
+### Novedades en 1.7.0
+
+- **5 idiomas**: español, inglés, portugués, japonés y chino — toda la UI, los menús e incluso los títulos de las ventanas conmutan en vivo.
+- **Bienvenida de 1era vez** con el logo del launcher y un solo botón que lleva a Ajustes.
+- **Modo opaco**: fondo de brillo ovalado sin transparencia, para máxima legibilidad.
+- **Limpieza automática**: los juegos bloqueados cuya carpeta ya no existe se sacan de la lista solos.
+- **Portadas automáticas** configurables desde un solo botón en la nueva ventana de Ajustes.
+- **Ventana de Ajustes**: cambio de idioma en vivo, ocultar piezas de la UI una por una, carpetas excluidas, paneles de SteamGridDB y juegos bloqueados.
 
 ### Funcionalidades
 
@@ -105,12 +129,12 @@ cargo tauri build            # NSIS installer → target/release/bundle/nsis/
 
 **Bandeja del sistema**
 - **Opacidad** (5 niveles, no afecta texto ni portadas), **color de acento** (10 opciones)
-- **Idioma**: inglés / español — todos los textos y menús, conmutado en vivo
+- **Idioma**: español, inglés, portugués, japonés y chino — todos los textos, menús y títulos de ventana, conmutado en vivo
 - **Ocultar UI**: activar/desactivar piezas individuales (manija de arrastre, botón de filtro, botones inferiores, contador de juegos, flechas de navegación)
 - Mostrar/ocultar todo el gadget · **Iniciar con Windows** · Cerrar
 
 **Ligero y seguro por diseño**
-- ~10 MB de RAM en ejecución · ejecutable de ~11.6 MB · instalador de 2.6 MB
+- ~10 MB de RAM en ejecución · ejecutable de ~11.6 MB · instalador de 2.9 MB
 - Solo una instancia a la vez; sin servicios en segundo plano
 - Todos los datos son locales: `%APPDATA%\com.cardynox.launcher` (config `cardynox.json` + carpeta `covers/`)
 

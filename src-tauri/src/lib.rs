@@ -1200,6 +1200,11 @@ fn open_external(url: String) -> Result<(), String> {
 
 /// Abre (o enfoca, si ya está abierta) la ventana de configuración de SGDB.
 fn show_sgdb_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    // Al abrir la configuración de SGDB se CIERRA Ajustes: apiladas las dos
+    // ventanas se tapan entre sí y confunden (pedido del usuario).
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.destroy();
+    }
     if let Some(w) = app.get_webview_window("sgdb") {
         let _ = w.show();
         let _ = w.unminimize();
