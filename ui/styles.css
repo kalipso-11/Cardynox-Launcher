@@ -47,11 +47,76 @@ body.browser-preview {
 
 #app {
   position: relative;
+  z-index: 1; /* por encima de #glow (fondo luminoso opcional) */
   display: flex;
   flex-direction: column;
   height: 100%;
   padding: 8px 12px;
   gap: 6px;
+}
+
+/* ---------- Fondo luminoso (opción "Fondo luminoso" en Ajustes) ----------
+   "Luz de fondo" detrás de todo el gadget: halos radiales del color de
+   acento + base oscura suave que tapa un escritorio con muchas cosas sin
+   quedar opaco. Sigue el acento en vivo (--accent-rgb) y la opacidad
+   (--fade). Default oculto: solo se pinta con body.glow-on. */
+#glow {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  display: none;
+  /* Óvalo acostado centrado: nace del centro del launcher y se expande
+     hacia los lados, pero se desvanece antes de tocar los bordes de la
+     ventana (no se percibe el rectángulo). El centro es menos
+     transparente: base oscura densa + núcleo de acento encima. */
+  background:
+    /* Núcleo de acento: denso en el centro, se apaga hacia el borde del óvalo */
+    radial-gradient(ellipse 34% 28% at 50% 50%,
+      rgba(var(--accent-rgb), calc(0.38 * var(--fade))) 0%,
+      rgba(var(--accent-rgb), calc(0.18 * var(--fade))) 55%,
+      transparent 78%),
+    /* Halo intermedio del acento, más ancho y suave */
+    radial-gradient(ellipse 48% 40% at 50% 50%,
+      rgba(var(--accent-rgb), calc(0.20 * var(--fade))) 0%,
+      rgba(var(--accent-rgb), calc(0.08 * var(--fade))) 55%,
+      transparent 80%),
+    /* Base oscura (tapa el escritorio): densa al centro, se apaga antes
+       de los bordes para que el óvalo no toque el marco de la ventana */
+    radial-gradient(ellipse 52% 45% at 50% 50%,
+      rgba(7, 9, 18, calc(0.50 + 0.34 * var(--fade))) 0%,
+      rgba(7, 9, 18, calc(0.32 + 0.26 * var(--fade))) 55%,
+      transparent 84%);
+}
+body.glow-on #glow { display: block; }
+
+/* ---------- Con el fondo luminoso prendido: UI SIN transparencia ----------
+   El óvalo ya tapa el escritorio; los vidrios de la UI del launcher
+   (buscador, paneles, botones, etiqueta de origen y overlays) pasan a color
+   sólido para que no se cuele nada a través. Solo mientras glow-on está
+   activo; al apagarlo, la opacidad vuelve a regir (--fade / --glass). */
+body.glow-on {
+  --fade: 1;
+  --glass: rgb(12, 15, 32);
+}
+body.glow-on #search { background: rgb(12, 15, 32); }
+body.glow-on #search:focus { background: rgb(9, 11, 26); }
+body.glow-on #btn-filter:hover,
+body.glow-on .actions button:hover { background: rgb(30, 36, 70); }
+body.glow-on .card .card-src { background: rgb(8, 10, 22); }
+body.glow-on #filter-panel { background: rgb(10, 13, 28); }
+body.glow-on #details-overlay,
+body.glow-on #add-overlay,
+body.glow-on #welcome-overlay {
+  --glass: rgb(12, 15, 32);
+  background: rgb(10, 13, 28);
+}
+/* Las flechas de navegación, que normalmente flotan transparentes, ganan
+   una base sólida de vidrio con el glow prendido (UI sin transparencia). */
+body.glow-on .stage-nav {
+  background: rgb(12, 15, 32);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
 }
 
 /* ---------- Fila superior: manija de arrastre + buscador ---------- */
@@ -255,35 +320,38 @@ body.browser-preview {
    Ancladas al CENTRO con calc(50% ± 300px): quedan justo al lado de la última
    portada visible (la a=2, centrada en x=±240 y escalada 0.66 → su borde
    exterior ≈ ±281). Al medirse desde el centro, siguen pegadas a ella en
-   cualquier tamaño del gadget. z-index 40: por encima de las tarjetas (máx 30). */
+   cualquier tamaño del gadget. z-index 40: por encima de las tarjetas (máx 30).
+   El ícono usa el COLOR DE ACENTO elegido (--accent-rgb): se ve sobre fondos
+   negros y sobre las portadas; un glow del mismo color + sombra oscura lo
+   separan del fondo sin taparlo. */
 .stage-nav {
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
   z-index: 40;
-  width: 26px;
-  height: 46px;
+  width: 34px;
+  height: 58px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #1c1e29; /* ícono oscuro, plano (sin fondo ni borde) */
+  color: var(--accent); /* ícono en el color de acento elegido */
   background: transparent;
   border: none;
   cursor: pointer;
-  transition: color 0.15s, transform 0.12s;
+  transition: color 0.15s, filter 0.15s, transform 0.12s;
 }
 .stage-nav.prev { left: calc(50% - 300px); }
 .stage-nav.next { right: calc(50% - 300px); }
-.stage-nav:hover { color: #0b0c12; } /* apenas más oscuro al pasar el mouse */
+.stage-nav:hover { filter: brightness(1.3); } /* apenas más brillante al pasar el mouse */
 .stage-nav:active { transform: translateY(-50%) scale(0.92); }
-/* Iluminación ligera clara (glow difuso): hace legible el ícono oscuro
-   sobre fondos oscuros sin cambiar su color. */
+/* Glow del acento + sombra oscura: legible tanto sobre negro como sobre
+   portadas claras. */
 .stage-nav svg {
-  width: 20px;
-  height: 20px;
+  width: 27px;
+  height: 27px;
   display: block;
-  filter: drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.55))
-          drop-shadow(0 0 6px rgba(255, 255, 255, 0.3));
+  filter: drop-shadow(0 0 3px rgba(var(--accent-rgb), 0.55))
+          drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
 }
 .stage-nav[disabled] { opacity: 0.3; cursor: default; pointer-events: none; }
 
@@ -1114,4 +1182,77 @@ body.browser-preview {
 .dt-add-btn:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* ------------------------------------------------------------------ */
+/* Overlay de bienvenida: solo en el PRIMER arranque después de
+   instalar (Rust detecta la config inexistente y app.js consume el
+   flag pendiente). Agradece la instalación y recomienda configurar
+   las portadas con SteamGridDB.                                      */
+/* ------------------------------------------------------------------ */
+#welcome-overlay {
+  --fade: 1;
+  position: absolute;
+  inset: 8px;
+  z-index: 110;
+  border-radius: 14px;
+  background: rgba(10, 13, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: dt-fade-in 0.2s ease;
+}
+
+#welcome-overlay[hidden] { display: none; }
+
+/* Logo real del launcher (el mismo ícono del programa), con glow de acento. */
+.welcome-logo {
+  width: 76px;
+  height: 76px;
+  object-fit: contain;
+  margin-bottom: 14px;
+  filter: drop-shadow(0 8px 26px rgba(var(--accent-rgb), 0.45));
+}
+
+.welcome-panel {
+  width: min(430px, 88%);
+  text-align: center;
+  color: #eef1ff;
+}
+
+.welcome-panel h2 {
+  margin: 0 0 10px;
+  font-size: 17px;
+}
+
+.welcome-panel p {
+  margin: 0 0 18px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: rgba(238, 241, 255, 0.8);
+}
+
+.welcome-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+
+.welcome-actions button {
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  color: #eef1ff;
+  border-radius: 10px;
+  padding: 8px 16px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.welcome-actions button:hover { background: rgba(255, 255, 255, 0.12); }
+
+.welcome-actions button.welcome-primary {
+  background: rgba(var(--accent-rgb), 0.92);
+  border-color: rgba(var(--accent-rgb), 0.6);
+  color: #fff;
 }

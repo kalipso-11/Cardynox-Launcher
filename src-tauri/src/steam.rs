@@ -12,11 +12,16 @@ use std::path::{Path, PathBuf};
 use crate::Game;
 
 /// Escanea todas las librerías de Steam instaladas y devuelve los juegos
-/// marcados como instalados, ordenados alfabéticamente.
-pub fn scan() -> Vec<Game> {
+/// marcados como instalados, ordenados alfabéticamente. Las librerías que
+/// caigan dentro de una ruta excluida (`excluded`, rutas normalizadas) se
+/// saltean: el usuario pidió no buscar juegos ahí.
+pub fn scan(excluded: &[String]) -> Vec<Game> {
     let mut games: Vec<Game> = Vec::new();
 
     for library in library_paths() {
+        if crate::scanner::path_under_excluded(&library.to_string_lossy(), excluded) {
+            continue;
+        }
         let steamapps = library.join("steamapps");
         let Ok(entries) = fs::read_dir(&steamapps) else {
             continue;

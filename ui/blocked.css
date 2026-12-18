@@ -155,6 +155,8 @@ body {
 }
 .dialog h2 { font-size: 16px; font-weight: 700; margin-bottom: 8px; }
 .dialog p { font-size: 13px; line-height: 1.55; color: var(--muted); }
+/* Cuerpo del cartel de purga: una línea por juego purgado. */
+.pre-line { white-space: pre-line; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 18px; }
 
 .dlg-actions button {

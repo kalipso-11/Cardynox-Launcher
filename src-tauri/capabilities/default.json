@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permisos por defecto de la ventana principal",
-  "windows": ["main", "sgdb", "size", "blocked"],
+  "description": "Permisos por defecto de las ventanas (gadget + ventanas de configuración)",
+  "windows": ["main", "sgdb", "blocked", "settings", "about"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

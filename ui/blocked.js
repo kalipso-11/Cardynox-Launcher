@@ -41,6 +41,9 @@ const I18N = {
     plat_heroic: "Heroic",
     plat_xbox: "Xbox",
     plat_other: "Otros",
+    prunedTitle: "Juegos eliminados de la lista",
+    prunedBody: "Estos juegos ya no existen en el equipo: se borraron de la lista (y su portada personalizada):",
+    prunedOk: "Aceptar",
   },
   en: {
     title: "Blocked games",
@@ -69,6 +72,102 @@ const I18N = {
     plat_heroic: "Heroic",
     plat_xbox: "Xbox",
     plat_other: "Other",
+    prunedTitle: "Games removed from the list",
+    prunedBody: "These games no longer exist on this PC. They were removed from the list (and their custom cover):",
+    prunedOk: "Accept",
+  },
+  pt: {
+    title: "Jogos bloqueados",
+    sub: "Jogos que você removeu do launcher. Pode reativá-los aqui.",
+    empty: "Não há jogos bloqueados.",
+    enable: "Reativar",
+    enabling: "…",
+    statusOk: "“{name}” reativado.",
+    statusDiscarded: "“{name}” removido da lista.",
+    readErr: "Não foi possível ler a lista: {err}",
+    errGeneric: "Ocorreu um erro: {err}",
+    dlgTitle: "O jogo não está mais instalado",
+    dlgBody: "O jogo não está mais instalado no caminho original. Ele será removido desta lista; instale-o novamente e adicione-o de volta pelo botão “Adicionar”.",
+    cancel: "Cancelar",
+    accept: "Aceitar",
+    srcOther: "Outro",
+    plat_steam: "Steam",
+    plat_epic: "Epic",
+    plat_gog: "GOG",
+    plat_ea: "EA",
+    plat_ubisoft: "Ubisoft",
+    plat_battle: "Battle.net",
+    plat_rockstar: "Rockstar",
+    plat_amazon: "Amazon",
+    plat_itch: "itch.io",
+    plat_heroic: "Heroic",
+    plat_xbox: "Xbox",
+    plat_other: "Outros",
+    prunedTitle: "Jogos removidos da lista",
+    prunedBody: "Estes jogos já não existem no PC: foram removidos da lista (e sua capa personalizada):",
+    prunedOk: "Aceitar",
+  },
+  ja: {
+    title: "ブロックしたゲーム",
+    sub: "ランチャーから外したゲーム。ここで再有効化できます。",
+    empty: "ブロックしたゲームはありません。",
+    enable: "有効化",
+    enabling: "…",
+    statusOk: "「{name}」を再有効化しました。",
+    statusDiscarded: "「{name}」をリストから削除しました。",
+    readErr: "リストを読み取れませんでした：{err}",
+    errGeneric: "エラーが発生しました：{err}",
+    dlgTitle: "そのゲームはインストールされていません",
+    dlgBody: "そのゲームは元のパスにインストールされていません。このリストから削除されます。再インストールして「追加」ボタンから戻してください。",
+    cancel: "キャンセル",
+    accept: "OK",
+    srcOther: "その他",
+    plat_steam: "Steam",
+    plat_epic: "Epic",
+    plat_gog: "GOG",
+    plat_ea: "EA",
+    plat_ubisoft: "Ubisoft",
+    plat_battle: "Battle.net",
+    plat_rockstar: "Rockstar",
+    plat_amazon: "Amazon",
+    plat_itch: "itch.io",
+    plat_heroic: "Heroic",
+    plat_xbox: "Xbox",
+    plat_other: "その他",
+    prunedTitle: "リストから削除されたゲーム",
+    prunedBody: "これらのゲームはもう PC に存在しません：リスト（とカスタムカバー）から削除されました：",
+    prunedOk: "OK",
+  },
+  zh: {
+    title: "已屏蔽的游戏",
+    sub: "你从启动器移除的游戏。可在此重新启用。",
+    empty: "没有已屏蔽的游戏。",
+    enable: "启用",
+    enabling: "…",
+    statusOk: "已重新启用“{name}”。",
+    statusDiscarded: "已将“{name}”从列表中删除。",
+    readErr: "无法读取列表：{err}",
+    errGeneric: "发生错误：{err}",
+    dlgTitle: "该游戏已不再安装",
+    dlgBody: "该游戏已不在原路径安装。它将从此列表中删除；请重新安装后通过“添加”按钮加回。",
+    cancel: "取消",
+    accept: "接受",
+    srcOther: "其他",
+    plat_steam: "Steam",
+    plat_epic: "Epic",
+    plat_gog: "GOG",
+    plat_ea: "EA",
+    plat_ubisoft: "Ubisoft",
+    plat_battle: "Battle.net",
+    plat_rockstar: "Rockstar",
+    plat_amazon: "Amazon",
+    plat_itch: "itch.io",
+    plat_heroic: "Heroic",
+    plat_xbox: "Xbox",
+    plat_other: "其他",
+    prunedTitle: "已从列表删除的游戏",
+    prunedBody: "这些游戏在这台电脑上已不存在：已从列表（及其自定义封面）中删除：",
+    prunedOk: "接受",
   },
 };
 
@@ -87,8 +186,11 @@ function tf(template, vars) {
 function applyLang(l) {
   lang = I18N[l] ? l : "es";
   document.documentElement.lang = lang;
+  document.title = t("title") + " · Cardynox Launcher";
   for (const el of document.querySelectorAll("[data-i18n]")) el.textContent = t(el.dataset.i18n);
   render(); // re-dibuja con los labels nuevos (plataformas, botones)
+  // El cuerpo del cartel de purga se arma a mano → re-armarlo en el idioma nuevo.
+  if (!prunedEl.hidden && prunedNames.length) showPrunedNotice(prunedNames);
 }
 
 // ---------------------------------------------------------------------------
@@ -96,11 +198,14 @@ function applyLang(l) {
 // ---------------------------------------------------------------------------
 let blocked = [];        // juegos bloqueados actuales (BloquedGame[])
 let pendingId = null;    // id del juego que espera el cartel "no instalado"
+let prunedNames = [];    // nombres purgados en la última apertura (para i18n)
 
 const listEl = document.getElementById("list");
 const emptyEl = document.getElementById("empty");
 const statusEl = document.getElementById("status");
 const overlayEl = document.getElementById("confirm");
+const prunedEl = document.getElementById("pruned");
+const prunedBodyEl = document.getElementById("pruned-body");
 
 function initials(name) {
   const parts = (name || "").trim().split(/\s+/).filter(Boolean);
@@ -170,6 +275,15 @@ function render() {
 
 async function load() {
   if (!invoke) return;
+  // Purga automática al abrir: los juegos que ya no existen en su ruta
+  // original se sacan de la lista negra (y pierden su portada customizada,
+  // lo hace Rust) y se avisa con el cartel informativo.
+  try {
+    const pr = await invoke("prune_blocked_games");
+    if (pr && Array.isArray(pr.removed) && pr.removed.length) {
+      showPrunedNotice(pr.removed);
+    }
+  } catch { /* si la purga falla, la lista se muestra igual */ }
   try {
     blocked = await invoke("get_blocked_games");
     render();
@@ -217,6 +331,16 @@ function hideConfirm() {
   pendingId = null;
 }
 
+function showPrunedNotice(names) {
+  prunedNames = names;
+  prunedBodyEl.textContent =
+    t("prunedBody") + "\n" + names.map((n) => "· " + n).join("\n");
+  prunedEl.hidden = false;
+}
+function hidePrunedNotice() {
+  prunedEl.hidden = true;
+}
+
 async function acceptDiscard() {
   if (!invoke || !pendingId) return hideConfirm();
   const id = pendingId;
@@ -247,6 +371,10 @@ if (invoke) {
 document.getElementById("dlg-cancel").addEventListener("click", hideConfirm);
 document.getElementById("dlg-accept").addEventListener("click", acceptDiscard);
 overlayEl.addEventListener("click", (e) => { if (e.target === overlayEl) hideConfirm(); });
+document.getElementById("pruned-ok").addEventListener("click", hidePrunedNotice);
+prunedEl.addEventListener("click", (e) => { if (e.target === prunedEl) hidePrunedNotice(); });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !overlayEl.hidden) hideConfirm();
+  if (e.key !== "Escape") return;
+  if (!overlayEl.hidden) hideConfirm();
+  if (!prunedEl.hidden) hidePrunedNotice();
 });

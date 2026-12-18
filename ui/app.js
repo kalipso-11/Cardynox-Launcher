@@ -141,6 +141,11 @@ const I18N = {
     alreadyIn: "“{name}” ya estaba en el launcher.",
     alreadyNamed: "Ese ejecutable ya está en el launcher con el nombre “{existing}”.",
     addErr: "Error al agregar: {err}",
+    // Bienvenida de 1era vez (solo tras instalar).
+    welcomeH: "¡Gracias por instalar Cardynox Launcher!",
+    welcomeBody:
+      "Ya podés personalizarlo a tu gusto desde Ajustes: tamaño, color, opacidad, idioma y más. Te recomendamos configurar las portadas con SteamGridDB (botón \"Abrir Ajustes\" → sección SteamGridDB) para tener todas las imágenes de portada.",
+    welcomeSettings: "Abrir Ajustes",
   },
   en: {
     dragTitle: "Drag the window",
@@ -225,6 +230,275 @@ const I18N = {
     alreadyIn: "“{name}” was already in the launcher.",
     alreadyNamed: "That executable is already in the launcher as “{existing}”.",
     addErr: "Failed to add: {err}",
+    // First-run welcome (only after installing).
+    welcomeH: "Thanks for installing Cardynox Launcher!",
+    welcomeBody:
+      "You can customize it to your taste from Settings: size, color, opacity, language and more. We recommend setting up covers with SteamGridDB (\"Open settings\" → SteamGridDB section) to get all cover images.",
+    welcomeSettings: "Open settings",
+  },
+  pt: {
+    dragTitle: "Arrastar a janela",
+    filterTitle: "Ordenar e filtrar por plataforma",
+    filterAria: "Ordenar e filtrar jogos",
+    searchPh: "Buscar jogos…",
+    clearSearchTitle: "Limpar busca",
+    clearSearchAria: "Limpar o texto do buscador",
+    carouselAria: "Carrossel de jogos",
+    navPrevTitle: "Jogo anterior",
+    navPrevAria: "Ir ao jogo anterior",
+    navNextTitle: "Próximo jogo",
+    navNextAria: "Ir ao próximo jogo",
+    btnDetails: "Detalhes",
+    btnPlay: "Jogar",
+    btnAdd: "Adicionar",
+    addTitle: "Adicionar um jogo manualmente",
+    loading: "Carregando…",
+    saving: "Salvando…",
+    noResults: "Sem resultados",
+    fpSort: "Ordenar",
+    fpAlpha: "Alfabética",
+    fpPlatform: "Por plataforma",
+    fpPlatforms: "Plataformas",
+    closeDetailsTitle: "Fechar (Esc)",
+    closeDetailsAria: "Fechar detalhes",
+    closeAddAria: "Fechar",
+    coverAlt: "Capa",
+    changeCoverTitle: "Escolher imagem ou GIF local",
+    btnChangeCover: "🖼 Trocar capa",
+    btnRemoveCustomCover: "Remover personalizada",
+    lblSource: "Origem",
+    lblVisibleName: "Nome visível",
+    saveNameTitle: "Salvar nome",
+    lblInstallPath: "Caminho de instalação",
+    btnOpenFolder: "📂 Abrir pasta",
+    btnChangeGamePath: "✎ Alterar caminho do jogo",
+    lblLaunchArgs: "Argumentos de inicialização",
+    saveArgsTitle: "Salvar argumentos",
+    argsHint: "São passados ao .exe ao executá-lo.",
+    lblDiskSize: "Tamanho em disco",
+    steamDataH: "Dados da Steam",
+    lblAchievements: "🏆 Conquistas:",
+    lblTime: "⏱ Tempo:",
+    lblLastPlayed: "🕐 Última sessão:",
+    noLocalData: "Sem dados locais disponíveis.",
+    btnRemoveFromLauncher: "Remover do launcher",
+    removeTitle: "Tirar este jogo do launcher (não o desinstala)",
+    confirmYes: "Sim, remover",
+    cancelBtn: "Cancelar",
+    addGameH: "Adicionar jogo",
+    addNamePh: "Nome do jogo",
+    lblExe: "Executável (.exe)",
+    notSelected: "Não selecionado",
+    btnPickExe: "📂 Escolher executável do jogo",
+    addHint: "O nome visível é preenchido com o nome do executável, mas você pode alterá-lo.",
+    btnAddConfirm: "Adicionar",
+    btnPickCover: "🖼 Escolher capa",
+    btnRemoveCover: "Remover capa",
+    srcOther: "Outros",
+    srcCustom: "Manual",
+    gamesWord: "jogos",
+    matchesSearch: "{n} de {total} correspondem a “{q}”",
+    removingGame: "Tem certeza de que deseja remover “{name}” do launcher? Ele não será desinstalado: apenas deixará de aparecer.",
+    removedGame: "“{name}” removido do launcher.",
+    removeErr: "Erro ao remover o jogo: {err}",
+    launching: "Iniciando “{name}”…",
+    browserPlay: "(browser) A inicialização está disponível apenas dentro do Tauri.",
+    coverUpdated: "Capa atualizada para “{name}”.",
+    coverSaveErr: "Erro ao salvar a capa: {err}",
+    coverRemoved: "Capa personalizada removida.",
+    coverRemoveErr: "Erro ao remover a capa: {err}",
+    renameErr: "Erro ao renomear: {err}",
+    argsSaved: "Argumentos salvos para “{name}”.",
+    argsSaveErr: "Erro ao salvar os argumentos: {err}",
+    pathUpdated: "Caminho atualizado: “{name}”.",
+    pathChangeErr: "Erro ao alterar o caminho: {err}",
+    pickerErr: "Não foi possível abrir o seletor: {err}",
+    imgReadErr: "Não foi possível ler a imagem.",
+    fmtErr: "Formato não suportado. Use PNG, JPG, GIF ou WebP.",
+    addedGame: "“{name}” adicionado ao launcher.",
+    alreadyIn: "“{name}” já estava no launcher.",
+    alreadyNamed: "Esse executável já está no launcher com o nome “{existing}”.",
+    addErr: "Erro ao adicionar: {err}",
+    welcomeH: "Obrigado por instalar o Cardynox Launcher!",
+    welcomeBody:
+      "Você já pode personalizá-lo a seu gosto nas Configurações: tamanho, cor, opacidade, idioma e mais. Recomendamos configurar as capas com SteamGridDB (botão “Abrir Configurações” → seção SteamGridDB) para ter todas as imagens de capa.",
+    welcomeSettings: "Abrir Configurações",
+  },
+  ja: {
+    dragTitle: "ウィンドウをドラッグ",
+    filterTitle: "プラットフォームで並べ替えと絞り込み",
+    filterAria: "ゲームの並べ替えと絞り込み",
+    searchPh: "ゲームを検索…",
+    clearSearchTitle: "検索を消す",
+    clearSearchAria: "検索テキストを消す",
+    carouselAria: "ゲームカルーセル",
+    navPrevTitle: "前のゲーム",
+    navPrevAria: "前のゲームへ移動",
+    navNextTitle: "次のゲーム",
+    navNextAria: "次のゲームへ移動",
+    btnDetails: "詳細",
+    btnPlay: "プレイ",
+    btnAdd: "追加",
+    addTitle: "ゲームを手動で追加",
+    loading: "読み込み中…",
+    saving: "保存中…",
+    noResults: "結果なし",
+    fpSort: "並べ替え",
+    fpAlpha: "五十音順",
+    fpPlatform: "プラットフォーム別",
+    fpPlatforms: "プラットフォーム",
+    closeDetailsTitle: "閉じる (Esc)",
+    closeDetailsAria: "詳細を閉じる",
+    closeAddAria: "閉じる",
+    coverAlt: "カバー画像",
+    changeCoverTitle: "ローカルの画像またはGIFを選ぶ",
+    btnChangeCover: "🖼 カバーを変更",
+    btnRemoveCustomCover: "カスタムを削除",
+    lblSource: "ソース",
+    lblVisibleName: "表示名",
+    saveNameTitle: "名前を保存",
+    lblInstallPath: "インストール先",
+    btnOpenFolder: "📂 フォルダを開く",
+    btnChangeGamePath: "✎ ゲームのパスを変更",
+    lblLaunchArgs: "起動引数",
+    saveArgsTitle: "引数を保存",
+    argsHint: "実行時に .exe へ渡されます。",
+    lblDiskSize: "ディスクサイズ",
+    steamDataH: "Steam データ",
+    lblAchievements: "🏆 実績:",
+    lblTime: "⏱ プレイ時間:",
+    lblLastPlayed: "🕐 最終セッション:",
+    noLocalData: "ローカルデータがありません。",
+    btnRemoveFromLauncher: "ランチャーから削除",
+    removeTitle: "このゲームをランチャーから外します（アンインストールはされません）",
+    confirmYes: "はい、削除",
+    cancelBtn: "キャンセル",
+    addGameH: "ゲームを追加",
+    addNamePh: "ゲーム名",
+    lblExe: "実行ファイル (.exe)",
+    notSelected: "未選択",
+    btnPickExe: "📂 ゲームの実行ファイルを選ぶ",
+    addHint: "表示名は実行ファイル名から補完されますが、変更できます。",
+    btnAddConfirm: "追加",
+    btnPickCover: "🖼 カバーを選ぶ",
+    btnRemoveCover: "カバーを削除",
+    srcOther: "その他",
+    srcCustom: "手動",
+    gamesWord: "ゲーム",
+    matchesSearch: "{total} 件中 {n} 件が「{q}」に一致",
+    removingGame: "「{name}」をランチャーから外しますか？アンインストールはされず、表示されなくなるだけです。",
+    removedGame: "「{name}」をランチャーから外しました。",
+    removeErr: "ゲームの削除に失敗：{err}",
+    launching: "「{name}」を起動中…",
+    browserPlay: "（ブラウザ）起動は Tauri 内でしか利用できません。",
+    coverUpdated: "「{name}」のカバーを更新しました。",
+    coverSaveErr: "カバーの保存に失敗：{err}",
+    coverRemoved: "カスタムカバーを削除しました。",
+    coverRemoveErr: "カバーの削除に失敗：{err}",
+    renameErr: "名前変更に失敗：{err}",
+    argsSaved: "「{name}」の引数を保存しました。",
+    argsSaveErr: "引数の保存に失敗：{err}",
+    pathUpdated: "パスを更新しました：「{name}」。",
+    pathChangeErr: "パス変更に失敗：{err}",
+    pickerErr: "ファイル選択を開けませんでした：{err}",
+    imgReadErr: "画像を読み取れませんでした。",
+    fmtErr: "未対応の形式です。PNG、JPG、GIF、WebP を使ってください。",
+    addedGame: "「{name}」をランチャーに追加しました。",
+    alreadyIn: "「{name}」はすでにランチャーにありました。",
+    alreadyNamed: "その実行ファイルはすでに「{existing}」としてランチャーにあります。",
+    addErr: "追加に失敗：{err}",
+    welcomeH: "Cardynox Launcher をインストールありがとうございます！",
+    welcomeBody:
+      "設定から好みに合わせてカスタマイズできます：サイズ、色、不透明度、言語など。カバーは SteamGridDB の設定を推奨します（「設定を開く」→ SteamGridDB セクション）で、すべてのカバー画像が揃います。",
+    welcomeSettings: "設定を開く",
+  },
+  zh: {
+    dragTitle: "拖动窗口",
+    filterTitle: "按平台排序和筛选",
+    filterAria: "排序和筛选游戏",
+    searchPh: "搜索游戏…",
+    clearSearchTitle: "清除搜索",
+    clearSearchAria: "清除搜索框文字",
+    carouselAria: "游戏轮播",
+    navPrevTitle: "上一个游戏",
+    navPrevAria: "转到上一个游戏",
+    navNextTitle: "下一个游戏",
+    navNextAria: "转到下一个游戏",
+    btnDetails: "详情",
+    btnPlay: "开始游戏",
+    btnAdd: "添加",
+    addTitle: "手动添加游戏",
+    loading: "加载中…",
+    saving: "保存中…",
+    noResults: "无结果",
+    fpSort: "排序",
+    fpAlpha: "按字母顺序",
+    fpPlatform: "按平台",
+    fpPlatforms: "平台",
+    closeDetailsTitle: "关闭 (Esc)",
+    closeDetailsAria: "关闭详情",
+    closeAddAria: "关闭",
+    coverAlt: "封面",
+    changeCoverTitle: "选择本地图片或 GIF",
+    btnChangeCover: "🖼 更换封面",
+    btnRemoveCustomCover: "移除自定义",
+    lblSource: "来源",
+    lblVisibleName: "显示名称",
+    saveNameTitle: "保存名称",
+    lblInstallPath: "安装路径",
+    btnOpenFolder: "📂 打开文件夹",
+    btnChangeGamePath: "✎ 更改游戏路径",
+    lblLaunchArgs: "启动参数",
+    saveArgsTitle: "保存参数",
+    argsHint: "启动时会传给 .exe。",
+    lblDiskSize: "磁盘大小",
+    steamDataH: "Steam 数据",
+    lblAchievements: "🏆 成就：",
+    lblTime: "⏱ 时长：",
+    lblLastPlayed: "🕐 上次会话：",
+    noLocalData: "没有可用的本地数据。",
+    btnRemoveFromLauncher: "从启动器移除",
+    removeTitle: "将此游戏从启动器中移除（不会卸载）",
+    confirmYes: "是，移除",
+    cancelBtn: "取消",
+    addGameH: "添加游戏",
+    addNamePh: "游戏名称",
+    lblExe: "可执行文件 (.exe)",
+    notSelected: "未选择",
+    btnPickExe: "📂 选择游戏可执行文件",
+    addHint: "显示名称会根据可执行文件名自动填写，但可以修改。",
+    btnAddConfirm: "添加",
+    btnPickCover: "🖼 选择封面",
+    btnRemoveCover: "移除封面",
+    srcOther: "其他",
+    srcCustom: "手动",
+    gamesWord: "个游戏",
+    matchesSearch: "{total} 个中有 {n} 个匹配“{q}”",
+    removingGame: "确定要将“{name}”从启动器中移除吗？不会卸载，只是不再显示。",
+    removedGame: "已将“{name}”从启动器中移除。",
+    removeErr: "移除游戏失败：{err}",
+    launching: "正在启动“{name}”…",
+    browserPlay: "（浏览器）启动功能仅在 Tauri 内可用。",
+    coverUpdated: "已更新“{name}”的封面。",
+    coverSaveErr: "保存封面失败：{err}",
+    coverRemoved: "已移除自定义封面。",
+    coverRemoveErr: "移除封面失败：{err}",
+    renameErr: "重命名失败：{err}",
+    argsSaved: "已保存“{name}”的参数。",
+    argsSaveErr: "保存参数失败：{err}",
+    pathUpdated: "路径已更新：“{name}”。",
+    pathChangeErr: "更改路径失败：{err}",
+    pickerErr: "无法打开选择器：{err}",
+    imgReadErr: "无法读取图片。",
+    fmtErr: "不支持的格式。请使用 PNG、JPG、GIF 或 WebP。",
+    addedGame: "已将“{name}”添加到启动器。",
+    alreadyIn: "“{name}”已在启动器中。",
+    alreadyNamed: "该可执行文件已在启动器中，名称为“{existing}”。",
+    addErr: "添加失败：{err}",
+    welcomeH: "感谢您安装 Cardynox Launcher！",
+    welcomeBody:
+      "您可以在设置中按喜好自定义：大小、颜色、不透明度、语言等。建议配置 SteamGridDB 封面（点击“打开设置”→ SteamGridDB 部分），以获取所有封面图片。",
+    welcomeSettings: "打开设置",
   },
 };
 
@@ -378,6 +652,15 @@ function applyOpacity(pct) {
   document.documentElement.style.setProperty('--fade', String(v / 100));
 }
 
+/** Fondo luminoso (Ajustes → Apariencia): enciende/apaga la capa #glow,
+    una luz de acento + base oscura detrás del gadget. Default OFF. */
+function applyGlow(on) {
+  document.body.classList.toggle("glow-on", !!on);
+  // El carrusel lee glow-on para atenuar (o no) las portadas laterales:
+  // re-colocarlas para que el cambio se vea al instante.
+  if (typeof layout === "function") layout();
+}
+
 /** Colores de acento del gadget (nombre → triple RGB), mismos 10 que el
     submenú Color de la bandeja. Solo se setea --accent-rgb; todo lo demás
     (--accent, bordes, sombras, glows) deriva de esa variable en styles.css.
@@ -424,25 +707,56 @@ function applyAllUiHidden(list) {
 /** Carga la config persistida (opacidad) y se suscribe a cambios en vivo.
     El tamaño no necesita IPC: llega solo por el evento de resize de la ventana. */
 function initGadgetConfig() {
+  initWelcomeButtons();
   if (!invoke) return;
   window.addEventListener("resize", applyUiScale);
   invoke("get_gadget_config")
     .then((cfg) => {
       applyOpacity(cfg.opacity);
       applyAccent(cfg.accent);
+      applyGlow(cfg.glow_bg);
       applyAllUiHidden(cfg.hidden_ui);
       applyLang(cfg.lang || "es");
       setAutoAnimate(cfg.auto_animate); // arranca la animación si estaba activa
+      // 1era vez después de instalar: Rust dejó pendiente la bienvenida
+      // (el archivo de config no existía). Se consume para mostrarla una sola
+      // vez, aunque la página recargue después.
+      invoke("consume_first_run")
+        .then((pending) => {
+          if (pending) showWelcome();
+        })
+        .catch(() => {});
     })
     .catch((err) => console.error("get_gadget_config falló:", err));
   tauri.event.listen("cardynox:set-opacity", (e) => applyOpacity(e.payload));
   tauri.event.listen("cardynox:set-accent", (e) => applyAccent(e.payload));
+  // Toggle "Fondo luminoso" desde Ajustes (payload: boolean).
+  tauri.event.listen("cardynox:set-glow-bg", (e) => applyGlow(e.payload));
   // Payload del toggle de la bandeja: [índice, oculto].
   tauri.event.listen("cardynox:set-ui-hidden", (e) => applyUiHidden(e.payload[0], e.payload[1]));
   // Cambio de idioma desde el submenú "Idioma" de la bandeja (payload: "es"|"en").
   tauri.event.listen("cardynox:set-lang", (e) => applyLang(e.payload));
   // Toggle "Animar Portadas" desde la bandeja (payload: boolean).
   tauri.event.listen("cardynox:set-auto-animate", (e) => setAutoAnimate(e.payload));
+}
+
+/** Muestra el overlay de bienvenida (solo 1era vez después de instalar). */
+function showWelcome() {
+  const ov = document.getElementById("welcome-overlay");
+  if (ov) ov.hidden = false;
+}
+
+/** Conecta el botón único de la bienvenida: abre Ajustes y cierra el cartel. */
+function initWelcomeButtons() {
+  const open = document.getElementById("welcome-settings");
+  if (open) {
+    open.addEventListener("click", () => {
+      // El cartel de bienvenida se cierra solo al ir a Ajustes.
+      const ov = document.getElementById("welcome-overlay");
+      if (ov) ov.hidden = true;
+      if (invoke) invoke("open_settings_window").catch(() => {});
+    });
+  }
 }
 
 /** Resuelve portadas automáticas para juegos no-Steam que aún no la tienen.
@@ -686,7 +1000,11 @@ function layout(scrollSlot) {
     }
 
     card.style.transform = `translateX(${continuousOff}px) scale(calc(${scale} * var(--hs, 1))) rotateY(${rot}deg)`;
-    card.style.opacity = String(opacity);
+    // Con el fondo luminoso prendido la UI va SIN transparencia: las
+    // portadas laterales no se atenúan. Las que caen más allá de la
+    // tercera posición (opacity 0) siguen ocultas, como siempre.
+    const solid = document.body.classList.contains("glow-on");
+    card.style.opacity = solid && opacity > 0 ? "1" : String(opacity);
     card.style.zIndex = String(z);
 
     lazyLoadArt(game, card, Math.abs(x));

@@ -1,0 +1,428 @@
+/* ============================================================
+   Ajustes — ventana de configuración (bandeja → Ajustes).
+   Misma identidad visual que el gadget/blocked: fondo oscuro
+   opaco + glass cards + acento violeta (--accent-rgb sigue el
+   color elegido en esta misma ventana).
+   ============================================================ */
+
+:root {
+  --accent-rgb: 124, 134, 255;
+  --accent: rgb(var(--accent-rgb));
+  --bg0: #0a0f1f;
+  --bg1: #171236;
+  --card: rgba(255, 255, 255, 0.045);
+  --card-border: rgba(255, 255, 255, 0.09);
+  --line: rgba(255, 255, 255, 0.055);
+  --text: #e8eaf6;
+  --muted: #9aa0b8;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body { height: 100%; }
+
+body {
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  background: linear-gradient(158deg, var(--bg0), var(--bg1));
+  color: var(--text);
+  overflow: hidden;
+  user-select: none;
+}
+
+#settings { height: 100%; display: flex; flex-direction: column; }
+
+/* ---------- header ---------- */
+
+header { padding: 16px 22px 8px; flex: none; }
+
+header h1 {
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: 0.3px;
+}
+
+header .sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+/* ---------- contenido (scroll interno; la ventana NO se agranda) ---------- */
+
+main {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 22px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+main::-webkit-scrollbar { width: 8px; }
+main::-webkit-scrollbar-track { background: transparent; }
+main::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+}
+main::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.24); }
+
+/* ---------- cards ---------- */
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  padding: 13px 16px 8px;
+  flex: none;
+}
+
+.card h2 {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 1.4px;
+  color: var(--accent);
+  font-weight: 650;
+  margin-bottom: 6px;
+}
+
+/* ---------- filas de opciones ---------- */
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+
+.row:first-of-type { border-top: 0; }
+
+/* fila apilada: descripción arriba, contenido debajo (Ocultar UI, exclusiones) */
+.row.col { flex-direction: column; align-items: stretch; gap: 9px; }
+
+.row-info { flex: 1; min-width: 0; }
+
+.row-name { font-size: 13px; font-weight: 600; }
+
+.row-desc {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+  line-height: 1.4;
+  user-select: text;
+}
+
+.row-ctl { display: flex; align-items: center; gap: 8px; flex: none; }
+
+/* ---------- segmented control (idioma, opacidad) ---------- */
+
+.seg {
+  display: inline-flex;
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+  flex: none;
+}
+
+.seg button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-family: inherit;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+  white-space: nowrap;
+}
+
+.seg button:hover { color: var(--text); }
+
+.seg button.active {
+  background: rgba(var(--accent-rgb), 0.24);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.55);
+}
+
+/* ---------- switch (toggles) ---------- */
+
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 40px;
+  height: 22px;
+  flex: none;
+}
+
+.switch input { opacity: 0; width: 0; height: 0; }
+
+.switch .track {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  transition: background 0.18s;
+  cursor: pointer;
+}
+
+.switch .track::after {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  left: 3px;
+  top: 3px;
+  background: #cfd3e8;
+  border-radius: 50%;
+  transition: transform 0.18s, background 0.18s;
+}
+
+.switch input:checked + .track { background: rgba(var(--accent-rgb), 0.8); }
+
+.switch input:checked + .track::after {
+  transform: translateX(18px);
+  background: #fff;
+}
+
+/* ---------- slider (tamaño) ---------- */
+
+.range-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 195px;
+  flex: none;
+}
+
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.16);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.6);
+  cursor: pointer;
+}
+
+.range-val {
+  font-size: 11.5px;
+  color: var(--muted);
+  width: 38px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- swatches de color ---------- */
+
+.swatches {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 215px;
+  flex: none;
+}
+
+/* En filas apiladas (ventana angosta), los swatches ocupan el ancho completo. */
+.row.col .swatches {
+  max-width: none;
+  justify-content: flex-start;
+}
+
+.swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+  outline: none;
+  transition: transform 0.12s;
+}
+
+.swatch:hover { transform: scale(1.18); }
+
+.swatch.active {
+  border-color: #fff;
+  box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.8);
+}
+
+/* ---------- grid "Ocultar UI" ---------- */
+
+.hidden-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 14px;
+}
+
+.hidden-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.hidden-chip .track { transform: scale(0.85); transform-origin: right center; }
+
+/* ---------- botones ---------- */
+
+.btn {
+  font-family: inherit;
+  font-size: 12px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+  border: 1px solid var(--card-border);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+  transition: background 0.15s, border-color 0.15s;
+  white-space: nowrap;
+  flex: none;
+}
+
+.btn:hover { background: rgba(255, 255, 255, 0.13); }
+
+.btn.primary {
+  background: rgba(var(--accent-rgb), 0.25);
+  border-color: rgba(var(--accent-rgb), 0.55);
+}
+
+.btn.primary:hover { background: rgba(var(--accent-rgb), 0.38); }
+
+.btn.danger {
+  width: 100%;
+  padding: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+
+.btn.danger:hover { background: rgba(239, 68, 68, 0.28); }
+
+/* ---------- pill de estado (SteamGridDB) ---------- */
+
+.pill {
+  font-size: 10.5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid;
+  white-space: nowrap;
+}
+
+.pill.on {
+  color: #6ee7b7;
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(52, 211, 153, 0.12);
+}
+
+.pill.off {
+  color: var(--muted);
+  border-color: var(--card-border);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+/* ---------- exclusiones (carpetas) ---------- */
+
+.excl-block {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+/* El botón de agregar va a la derecha, como los botones de las filas de arriba. */
+.excl-block .btn { align-self: flex-end; }
+
+/* Idiomas: los botones reparten todo el ancho (sin espacio vacío al final). */
+#lang-seg button { flex: 1; }
+
+/* Lista CHICA de carpetas excluidas (se oculta si no hay ninguna). */
+.excl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+}
+
+.excl-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--card-border);
+  border-radius: 8px;
+  padding: 3px 4px 3px 9px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.excl-item .path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.excl-item .x {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 6px;
+  flex: none;
+}
+
+.excl-item .x:hover {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.16);
+}
+
+/* ---------- toast de error (flotante; "Cerrar" vive en la bandeja) ---------- */
+
+.err {
+  position: fixed;
+  left: 22px;
+  right: 22px;
+  bottom: 12px;
+  font-size: 11px;
+  color: #fca5a5;
+  background: rgba(10, 12, 24, 0.92);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  border-radius: 8px;
+  padding: 8px 12px;
+  z-index: 50;
+}
+
+/* Opacidad griseada e intocable mientras rige el "Modo sin transparencia"
+   (el modo ya fuerza la UI a opacidad plena; cambiarla no tendría efecto). */
+.seg.is-disabled { opacity: 0.45; pointer-events: none; }
+.row-disabled .row-info { opacity: 0.55; }

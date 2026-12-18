@@ -7,9 +7,9 @@ use tauri_plugin_dialog::DialogExt;
 use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{
-    menu::{CheckMenuItem, CheckMenuItemBuilder, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{CheckMenuItem, CheckMenuItemBuilder, IsMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, WebviewWindow,
+    Emitter, LogicalSize, Manager, PhysicalPosition, WebviewWindow,
     WebviewWindowBuilder, WebviewUrl, Wry,
 };
 
@@ -211,22 +211,32 @@ fn stable_hash(s: &str) -> u32 {
 fn collect_games(app: &tauri::AppHandle) -> Vec<Game> {
     let cfg = load_config(app);
 
+    // Exclusiones del escaneo (discos/carpetas de la ventana Ajustes): se
+    // normalizan UNA vez y se aplican (a) evitando caminarlas y (b) en el
+    // filtro final, que también cubre juegos leídos del registro de launchers.
+    let excluded: Vec<String> = cfg
+        .excluded_paths
+        .iter()
+        .map(|p| scanner::normalize_path_for_match(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+
     // 1) Steam.
-    let mut games = steam::scan();
+    let mut games = steam::scan(&excluded);
     if games.is_empty() {
         games = steam::demo_games();
     }
 
     // 2) Launchers específicos (Epic, GOG, EA, Ubisoft, Battle.net, Rockstar,
     //    Amazon, itch, Heroic, Xbox, carpetas Games).
-    let ext_games = scanner::scan_all_external();
+    let ext_games = scanner::scan_all_external(&excluded);
     if !ext_games.is_empty() {
         games.extend(ext_games);
     }
 
     // 3) Scan de directorios configurados (juegos sueltos, emuladores).
     if !cfg.scan_roots.is_empty() {
-        let dir_games = scanner::scan_directories(&cfg.scan_roots);
+        let dir_games = scanner::scan_directories(&cfg.scan_roots, &excluded);
         if !dir_games.is_empty() {
             games.extend(dir_games);
         }
@@ -305,6 +315,26 @@ fn collect_games(app: &tauri::AppHandle) -> Vec<Game> {
             install_dir: std::path::Path::new(&m.exe)
                 .parent()
                 .map(|p| p.to_string_lossy().to_string()),
+        });
+    }
+
+    // 4c) Descarte por exclusiones (Ajustes → "Carpetas excluidas"):
+    //     cualquier juego cuyo .exe o carpeta de instalación caiga dentro de
+    //     una ruta excluida desaparece del carrusel. Cubre también los juegos
+    //     de launchers leídos del registro (su ruta puede estar en un disco
+    //     excluido aunque el walk de carpetas ya lo hubiera evitado). Los
+    //     juegos manuales (acción explícita del usuario) quedan exentos,
+    //     igual que en la regla de carpeta del blocklist.
+    if !excluded.is_empty() {
+        games.retain(|g| {
+            if g.source == "manual" {
+                return true;
+            }
+            let under = |p: Option<&String>| {
+                p.map(|s| scanner::path_under_excluded(s, &excluded))
+                    .unwrap_or(false)
+            };
+            !(under(g.launch_path.as_ref()) || under(g.install_dir.as_ref()))
         });
     }
 
@@ -711,6 +741,95 @@ fn discard_blocked(id: String, app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// ¿El juego bloqueado ya no existe en NINGUNA de sus rutas originales?
+/// - Entrada legado (sin exe/carpeta/appid): no se puede verificar → NO se purga.
+/// - Si algo sigue vivo (exe, carpeta de instalación o app de Steam) → existe.
+/// - Si sabe dónde vivir y nada sigue ahí → murió: se purga al abrir la lista.
+fn blocked_gone(bg: &BlockedGame) -> bool {
+    if bg.exe.is_none() && bg.install_dir.is_none() && bg.app_id.is_none() {
+        return false;
+    }
+    if let Some(exe) = &bg.exe {
+        if std::path::Path::new(exe).exists() {
+            return false;
+        }
+    }
+    if let Some(dir) = &bg.install_dir {
+        if std::path::Path::new(dir).exists() {
+            return false;
+        }
+    }
+    if let Some(app_id) = &bg.app_id {
+        if steam::is_installed(app_id) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Juegos purgados por la apertura de "Juegos bloqueados" (nombres para el cartel).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PrunedInfo {
+    removed: Vec<String>,
+}
+
+/// Purga automática al abrir "Juegos bloqueados": todo juego cuya instalación
+/// original ya no existe se saca de la lista negra y se borra su portada
+/// customizada (archivo + config). Como el juego no existe en disco, el
+/// escáner no lo vuelve a ver → no aparece en las portadas; si el usuario lo
+/// reinstala, el escáner lo detecta de nuevo como juego nuevo ("como la
+/// primera vez"), ahora sin portada customizada vieja. Devuelve los nombres
+/// purgados para que el frontend muestre el cartel informativo.
+#[tauri::command]
+fn prune_blocked_games(app: tauri::AppHandle) -> Result<PrunedInfo, String> {
+    let mut cfg = load_config(&app);
+    // (id, app_id, nombre visible) de los que murieron.
+    let pruned: Vec<(String, Option<String>, String)> = cfg
+        .blocked_games
+        .iter()
+        .filter(|b| blocked_gone(b))
+        .map(|b| {
+            (
+                b.id.clone(),
+                b.app_id.clone(),
+                if b.name.trim().is_empty() {
+                    b.id.clone()
+                } else {
+                    b.name.clone()
+                },
+            )
+        })
+        .collect();
+    if pruned.is_empty() {
+        return Ok(PrunedInfo { removed: vec![] });
+    }
+
+    let ids: Vec<String> = pruned.iter().map(|(id, _, _)| id.clone()).collect();
+    cfg.blocked_games.retain(|b| !ids.contains(&b.id));
+
+    // Borrar la portada customizada de cada purgado. La clave con la que se
+    // guarda es `appId || id` (ver ui/app.js), así que se prueba ambas.
+    let covers_dir = app.path().app_config_dir().ok().map(|d| d.join("covers"));
+    for (id, app_id, _) in &pruned {
+        let mut keys = vec![id.as_str()];
+        if let Some(a) = app_id {
+            keys.push(a.as_str());
+        }
+        for key in keys {
+            if let Some(filename) = cfg.covers.remove(key) {
+                if let Some(dir) = &covers_dir {
+                    let _ = std::fs::remove_file(dir.join(filename));
+                }
+            }
+        }
+    }
+    save_config(&app, &cfg);
+    Ok(PrunedInfo {
+        removed: pruned.iter().map(|(_, _, n)| n.clone()).collect(),
+    })
+}
+
 /// Divide un string de argumentos en tokens respetando comillas dobles.
 /// `-name "John Doe"` → ["-name", "John Doe"]. Sin dependencias externas;
 /// suficiente para args de juego (Rust vuelve a escapar al spawn si hace falta).
@@ -752,6 +871,242 @@ fn split_args(s: &str) -> Vec<String> {
 #[tauri::command]
 fn get_gadget_config(app: tauri::AppHandle) -> GadgetConfig {
     load_config(&app)
+}
+
+// ---------------------------------------------------------------------------
+// Ajustes — comandos de la ventana "Ajustes" (bandeja → Ajustes)
+// Cada cambio persiste en config y emite el evento que ya usaba la bandeja,
+// así el gadget (y el resto de ventanas) se actualiza en vivo.
+// ---------------------------------------------------------------------------
+
+/// Opacidad del gadget (uno de OPACITY_STEPS). Persiste + avisa al gadget.
+#[tauri::command]
+fn set_opacity(pct: u8, app: tauri::AppHandle) -> Result<(), String> {
+    if !OPACITY_STEPS.contains(&pct) {
+        return Err(format!("Opacidad inválida: {pct}"));
+    }
+    let mut cfg = load_config(&app);
+    cfg.opacity = pct;
+    save_config(&app, &cfg);
+    // El frontend escucha este evento y aplica la opacidad al body.
+    let _ = app.emit("cardynox:set-opacity", cfg.opacity);
+    Ok(())
+}
+
+/// Color de acento del gadget (uno de ACCENT_NAMES). Persiste + avisa.
+#[tauri::command]
+fn set_accent(name: String, app: tauri::AppHandle) -> Result<(), String> {
+    if !ACCENT_NAMES.contains(&name.as_str()) {
+        return Err(format!("Color inválido: {name}"));
+    }
+    let mut cfg = load_config(&app);
+    cfg.accent = name;
+    save_config(&app, &cfg);
+    // El frontend escucha este evento y re-pinta el acento vía CSS variable.
+    let _ = app.emit("cardynox:set-accent", cfg.accent.clone());
+    Ok(())
+}
+
+/// Idioma de la UI ("es" | "en" | "pt" | "ja" | "zh"): persiste, re-etiqueta
+/// la bandeja en vivo y avisa a todas las ventanas (gadget, Ajustes, Acerca
+/// de, SGDB, bloqueados).
+#[tauri::command]
+fn set_lang_code(code: String, app: tauri::AppHandle) -> Result<(), String> {
+    if !LANGS.contains(&code.as_str()) {
+        return Err(format!("Idioma inválido: {code}"));
+    }
+    let mut cfg = load_config(&app);
+    cfg.lang = code.clone();
+    save_config(&app, &cfg);
+    let state = app.state::<MenuState>();
+    relabel_menu(&state, &code);
+    // La barra de título de las ventanas abiertas sigue al idioma nuevo.
+    for label in ["settings", "about", "blocked"] {
+        if let Some(w) = app.get_webview_window(label) {
+            let _ = w.set_title(&localized_title(label, &code));
+        }
+    }
+    // El label de Ocultar/Mostrar depende del idioma + visibilidad: refrescar.
+    update_toggle_vis_label(&state, &app);
+    // Payload: el código de idioma ("es" | "en" | "pt" | "ja" | "zh").
+    let _ = app.emit("cardynox:set-lang", code);
+    Ok(())
+}
+
+/// Muestra/oculta un elemento de UI del gadget (toggles "Ocultar UI").
+/// Payload del evento: [índice, oculto] (mismo contrato que usaba la bandeja).
+#[tauri::command]
+fn set_ui_hidden(idx: usize, hidden: bool, app: tauri::AppHandle) -> Result<(), String> {
+    if idx >= HIDDEN_UI_NAMES.len() {
+        return Err(format!("Índice fuera de rango: {idx}"));
+    }
+    let mut cfg = load_config(&app);
+    cfg.hidden_ui[idx] = hidden;
+    save_config(&app, &cfg);
+    let _ = app.emit("cardynox:set-ui-hidden", (idx, hidden));
+    Ok(())
+}
+
+/// Activa/desactiva el "Fondo luminoso" (luz de acento detrás del gadget).
+/// Persiste + avisa al gadget y a Ajustes para que el toggle sincronice en
+/// vivo. Payload del evento: boolean.
+#[tauri::command]
+fn set_glow_bg(enabled: bool, app: tauri::AppHandle) -> Result<(), String> {
+    let mut cfg = load_config(&app);
+    cfg.glow_bg = enabled;
+    save_config(&app, &cfg);
+    let _ = app.emit("cardynox:set-glow-bg", enabled);
+    Ok(())
+}
+
+/// True solo en el PRIMER arranque después de instalar (el gadget muestra la
+/// bienvenida); app.js la consume para que no vuelva a salir al recargar.
+#[tauri::command]
+fn consume_first_run(state: tauri::State<'_, std::sync::Mutex<bool>>) -> bool {
+    std::mem::take(&mut *state.lock().unwrap())
+}
+
+/// Abre la ventana de Ajustes desde el frontend (botón de la bienvenida).
+#[tauri::command]
+fn open_settings_window(app: tauri::AppHandle) {
+    let _ = show_settings_window(&app);
+}
+
+/// Estado del autostart (registro HKCU\...\Run).
+#[tauri::command]
+fn get_autostart() -> bool {
+    is_autostart_enabled()
+}
+
+/// Activa/desactiva "Iniciar con Windows".
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<(), String> {
+    write_autostart(enabled)
+}
+
+/// Re-escanea los juegos y refresca el carrusel (evento al gadget).
+#[tauri::command]
+fn refresh_games(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.emit("cardynox:games-changed", ());
+    }
+}
+
+/// Corre `f` en el hilo del event loop y ESPERA su resultado (5 s).
+///
+/// Crear una `WebviewWindow` desde el hilo del comando (invoke del frontend)
+/// podía dejarla a medias: en blanco y colgada, sin responder al cierre. Con
+/// `run_on_main_thread` la construcción ocurre donde debe. El canal oneshot
+/// devuelve el error real al frontend (toast en Ajustes) en vez de morir en un
+/// `eprintln!` invisible en builds release.
+///
+/// OJO: los comandos que llaman a esto deben ser `async`: un comando SÍNCRONO
+/// retiene el hilo del handler IPC mientras espera, y ese hilo es el que tiene
+/// que procesar la Task de creación de la ventana → deadlock (la ventana
+/// quedaba en blanco o la app se colgaba). Async libera el handler; la espera
+/// bloqueante va en `spawn_blocking` para no starvear el runtime de tokio.
+async fn open_window_on_main(
+    app: &tauri::AppHandle,
+    f: impl FnOnce(&tauri::AppHandle) -> tauri::Result<()> + Send + 'static,
+) -> Result<(), String> {
+    let h = app.clone();
+    let (tx, rx) = std::sync::mpsc::channel::<tauri::Result<()>>();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(f(&h));
+    })
+    .map_err(|e| format!("No se pudo despachar al hilo principal: {e}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        rx.recv_timeout(Duration::from_secs(5))
+    })
+    .await
+    .map_err(|_| "El runtime no pudo esperar el resultado.".to_string())?
+    .map_err(|_| "La ventana no respondió en 5 s.".to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// Abre la ventana de configuración de SteamGridDB (construida en el hilo
+/// principal; ver `open_window_on_main`). ASÍNCRONO a propósito: ver doc de
+/// `open_window_on_main`.
+#[tauri::command]
+async fn open_sgdb_window(app: tauri::AppHandle) -> Result<(), String> {
+    open_window_on_main(&app, show_sgdb_window).await
+}
+
+/// Abre la ventana de juegos bloqueados (mismo patrón que SGDB).
+#[tauri::command]
+async fn open_blocked_window(app: tauri::AppHandle) -> Result<(), String> {
+    open_window_on_main(&app, show_blocked_window).await
+}
+
+/// Versión embebida del binario (ventana "Acerca de").
+#[tauri::command]
+fn get_app_version(app: tauri::AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+/// Rutas excluidas del escaneo (discos/carpetas de Ajustes).
+#[tauri::command]
+fn get_excluded_paths(app: tauri::AppHandle) -> Vec<String> {
+    load_config(&app).excluded_paths
+}
+
+/// Agrega una ruta a las exclusiones. Debe existir (disco o carpeta); los
+/// duplicados (comparando normalizado) son un no-op. Al cambiar, el gadget
+/// re-escanea en vivo: los juegos de esa ruta desaparecen al instante.
+#[tauri::command]
+fn add_excluded_path(path: String, app: tauri::AppHandle) -> Result<(), String> {
+    let p = path.trim();
+    if p.is_empty() {
+        return Err("La ruta está vacía".into());
+    }
+    if !std::path::Path::new(p).is_dir() {
+        return Err(format!("La ruta no existe o no es una carpeta: {p}"));
+    }
+    let key = scanner::normalize_path_for_match(p);
+    let mut cfg = load_config(&app);
+    if cfg
+        .excluded_paths
+        .iter()
+        .any(|e| scanner::normalize_path_for_match(e) == key)
+    {
+        return Ok(()); // ya estaba excluida
+    }
+    cfg.excluded_paths.push(p.to_string());
+    save_config(&app, &cfg);
+    let _ = app.emit("cardynox:games-changed", ());
+    Ok(())
+}
+
+/// Quita una ruta de las exclusiones (compara normalizada; si no estaba,
+/// no-op). El gadget re-escanea en vivo.
+#[tauri::command]
+fn remove_excluded_path(path: String, app: tauri::AppHandle) -> Result<(), String> {
+    let key = scanner::normalize_path_for_match(&path);
+    let mut cfg = load_config(&app);
+    let before = cfg.excluded_paths.len();
+    cfg.excluded_paths
+        .retain(|e| scanner::normalize_path_for_match(e) != key);
+    if cfg.excluded_paths.len() == before {
+        return Ok(());
+    }
+    save_config(&app, &cfg);
+    let _ = app.emit("cardynox:games-changed", ());
+    Ok(())
+}
+
+/// Selector nativo de CARPETA (mismo diálogo que pick_exe, sin filtro de
+/// archivo). Devuelve la ruta elegida o None si se cancela. ASÍNCRONO: el
+/// diálogo modal corre en `spawn_blocking` (hilo dedicado) para no retener el
+/// handler IPC ni starvear el runtime; un comando síncrono aquí podía dejar
+/// el diálogo sin aparecer.
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = app.dialog().file().set_title("Elegir carpeta").blocking_pick_folder();
+        Ok::<_, String>(file.and_then(|p| p.as_path().map(|s| s.to_string_lossy().to_string())))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---------------------------------------------------------------------------
@@ -864,131 +1219,105 @@ fn show_sgdb_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Geometría (posición + tamaño) de la ventana "Juegos bloqueados": mismo
-/// ancho y borde izquierdo que el gadget, abierta DIRECTAMENTE ARRIBA de él —
-/// en la misma zona relativa donde aparece el panel de detalles— sin taparlo:
-/// el borde inferior de la ventana queda 10px por arriba del borde superior
-/// del gadget. Si no hay espacio suficiente arriba (gadget pegado al borde
-/// superior del monitor) pasa a la parte de abajo. La altura queda
-/// clamp-eada para que siempre quepa en el monitor.
-fn blocked_window_geom(app: &tauri::AppHandle) -> (LogicalPosition<f64>, LogicalSize<f64>) {
-    const GAP: f64 = 10.0; // entre el gadget y la ventana (px lógicos)
-    const MARGIN: f64 = 8.0; // distancia mínima al borde del monitor
-    const FALLBACK: (f64, f64) = (620.0, 540.0);
-    const MIN_H: f64 = 140.0;
-
-    let Some(main) = app.get_webview_window("main") else {
-        // Sin main (debería no pasar): al centro del monitor primario.
-        if let Ok(Some(m)) = app.primary_monitor() {
-            let s = m.scale_factor();
-            let p = m.position();
-            let sz = m.size();
-            let cx = (p.x as f64 / s) + ((sz.width as f64 / s) - FALLBACK.0) / 2.0;
-            let cy = (p.y as f64 / s) + ((sz.height as f64 / s) - FALLBACK.1) / 2.0;
-            return (
-                LogicalPosition::new(cx.max(MARGIN), cy.max(MARGIN)),
-                LogicalSize::new(FALLBACK.0, FALLBACK.1),
-            );
-        }
-        return (LogicalPosition::new(0.0, 0.0), LogicalSize::new(FALLBACK.0, FALLBACK.1));
-    };
-
-    // Escala + origen/tamaño del monitor donde está el gadget (en Windows
-    // devuelven valor directo, no Result — ver notas de restore_position).
-    let (scale, mon_x, mon_y, mon_w, mon_h) = match main.current_monitor() {
-        Ok(Some(m)) => {
-            let p = m.position();
-            let s = m.size();
-            (
-                m.scale_factor(),
-                p.x as f64 / m.scale_factor(),
-                p.y as f64 / m.scale_factor(),
-                s.width as f64 / m.scale_factor(),
-                s.height as f64 / m.scale_factor(),
-            )
-        }
-        _ => (1.0, 0.0, 0.0, 1920.0, 1080.0),
-    };
-
-    let (Ok(mpos), Ok(msize)) = (main.outer_position(), main.outer_size()) else {
-        return (LogicalPosition::new(0.0, 0.0), LogicalSize::new(FALLBACK.0, FALLBACK.1));
-    };
-
-    // Gadget en px lógicos (outer: la ventana principal es frameless, así que
-    // outer == área visible).
-    let mx = mpos.x as f64 / scale;
-    let my = mpos.y as f64 / scale;
-    let mw = msize.width as f64 / scale;
-    let mh = msize.height as f64 / scale;
-
-    // Mismo ancho y borde izquierdo que el gadget.
-    let w = if mw >= 320.0 { mw } else { FALLBACK.0 };
-    let x = mx.clamp(mon_x + MARGIN, (mon_x + mon_w - MARGIN).max(mon_x + MARGIN));
-
-    // Preferido: ARRIBA del gadget, sin taparlo.
-    let space_above = my - (mon_y + MARGIN) - GAP;
-    if space_above >= MIN_H {
-        let h = FALLBACK.1.min(space_above);
-        (LogicalPosition::new(x, my - GAP - h), LogicalSize::new(w, h))
-    } else {
-        // No cupo arriba → abajo del gadget, también dentro del monitor.
-        let top = my + mh + GAP;
-        let h = FALLBACK.1.min((mon_y + mon_h - MARGIN) - top).max(MIN_H);
-        (LogicalPosition::new(x, top), LogicalSize::new(w, h))
-    }
-}
-
-/// Abre (o re-ancla si ya está abierta) la ventana de juegos bloqueados.
-/// Look NORMAL (con marco y opaca — el usuario lo prefirió sobre la variante
-/// transparente), pero posicionada ARRIBA del gadget sin taparlo. Si el
-/// gadget se mueve con la ventana ya abierta, se re-ancla en esa misma zona.
+/// Abre (o enfoca, si ya está abierta) la ventana de juegos bloqueados: una
+/// ventana NORMAL y aparte (con marco, opaca, centrada y redimensionable),
+/// como el resto de diálogos.
+///
+/// Antes se anclaba ARRIBA del gadget con `set_position`/`show()` DESPUÉS del
+/// `build()` — pero cuando la ventana se crea desde el closure de
+/// `run_on_main_thread`, esas llamadas posteriores no se aplicaban (la ventana
+/// quedaba OCULTA en su posición por defecto: el botón "Abrir lista" no hacía
+/// nada visible). Ahora TODO el estado inicial (tamaño, centro, foco, visible)
+/// va en el builder, que se aplica atómicamente al crearse la ventana.
 fn show_blocked_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     if let Some(w) = app.get_webview_window("blocked") {
-        // Si se movió el gadget con la ventana ya abierta, re-ancla.
-        let (pos, size) = blocked_window_geom(app);
-        let _ = w.set_size(size);
-        let _ = w.set_position(pos);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
         return Ok(());
     }
-    let (pos, size) = blocked_window_geom(app);
     let window = WebviewWindowBuilder::new(
         app,
         "blocked",
         WebviewUrl::App("blocked.html".into()),
     )
-    .title(if load_config(app).lang == "en" { "Blocked games · Cardynox" } else { "Juegos bloqueados · Cardynox" })
+    .title(localized_title("blocked", &load_config(app).lang))
     .resizable(true)
-    .visible(false) // se posiciona antes del show para no parpadear en otro lugar
+    .inner_size(620.0, 540.0)
+    .center()
+    .focused(true)
     .build()?;
-    let _ = window.set_size(size);
-    let _ = window.set_position(pos);
-    let _ = window.show();
     let _ = window.set_focus();
     Ok(())
 }
 
-/// Abre (o enfoca) la popup de tamaño con slider.
-fn show_size_window(app: &tauri::AppHandle) -> tauri::Result<()> {
-    if let Some(w) = app.get_webview_window("size") {
+/// Título de ventana (barra de título / tarea) según el label y el idioma.
+/// El WebView no sincroniza document.title con el título de la ventana de
+/// Windows, así que se fija aquí (y se re-aplica en vivo al cambiar idioma).
+fn localized_title(label: &str, lang: &str) -> String {
+    match (label, lang) {
+        ("settings", "en") => "Settings · Cardynox Launcher".to_string(),
+        ("settings", "pt") => "Configurações · Cardynox Launcher".to_string(),
+        ("settings", "ja") => "設定 · Cardynox Launcher".to_string(),
+        ("settings", "zh") => "设置 · Cardynox Launcher".to_string(),
+        ("settings", _) => "Ajustes · Cardynox Launcher".to_string(),
+        ("about", "en") => "About · Cardynox Launcher".to_string(),
+        ("about", "pt") => "Sobre · Cardynox Launcher".to_string(),
+        ("about", "ja") => "について · Cardynox Launcher".to_string(),
+        ("about", "zh") => "关于 · Cardynox Launcher".to_string(),
+        ("about", _) => "Acerca de · Cardynox Launcher".to_string(),
+        ("blocked", "en") => "Blocked games · Cardynox".to_string(),
+        ("blocked", "pt") => "Jogos bloqueados · Cardynox".to_string(),
+        ("blocked", "ja") => "ブロックしたゲーム · Cardynox".to_string(),
+        ("blocked", "zh") => "已屏蔽的游戏 · Cardynox".to_string(),
+        ("blocked", _) => "Juegos bloqueados · Cardynox".to_string(),
+        _ => format!("{label} · Cardynox"),
+    }
+}
+
+/// Abre (o enfoca) la ventana de Ajustes. FIJA (no redimensionable) para que
+/// las opciones nunca se desordenen; si el contenido excede, hace scroll
+/// interno. Reutiliza las ventanas sgdb/blocked si ya están abiertas.
+fn show_settings_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window("settings") {
         let _ = w.show();
+        let _ = w.unminimize();
         let _ = w.set_focus();
         return Ok(());
     }
     let window = WebviewWindowBuilder::new(
         app,
-        "size",
-        WebviewUrl::App("size.html".into()),
+        "settings",
+        WebviewUrl::App("settings.html".into()),
     )
-    .title("Tamaño · Cardynox")
-    .always_on_top(true)
+    .title(localized_title("settings", &load_config(app).lang))
     .resizable(false)
-    .skip_taskbar(true)
     .center()
     .build()?;
-    let _ = window.set_size(LogicalSize::new(320.0, 100.0));
+    let _ = window.set_size(LogicalSize::new(500.0, 680.0));
+    let _ = window.set_focus();
+    Ok(())
+}
+
+/// Abre (o enfoca) la ventana "Acerca de": versión, autor y enlace al repo.
+/// También fija (chica y sin redimensionar).
+fn show_about_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window("about") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let window = WebviewWindowBuilder::new(
+        app,
+        "about",
+        WebviewUrl::App("about.html".into()),
+    )
+    .title(localized_title("about", &load_config(app).lang))
+    .resizable(false)
+    .center()
+    .build()?;
+    let _ = window.set_size(LogicalSize::new(420.0, 330.0));
     let _ = window.set_focus();
     Ok(())
 }
@@ -1205,8 +1534,8 @@ const ACCENT_NAMES: [&str; 10] = [
     "gris", "naranja", "amarillo", "cian", "rosa",
 ];
 
-/// Elementos de UI ocultables desde la bandeja (submenú "Ocultar UI").
-/// El índice coincide con HIDEABLE en ui/app.js (mismo orden). Checked = oculto.
+/// Elementos de UI ocultables (ventana Ajustes → "Ocultar UI").
+/// El índice coincide con HIDEABLE en ui/app.js (mismo orden).
 const HIDDEN_UI_NAMES: [&str; 5] = [
     "Icono de arrastrar ventana",
     "Filtro",
@@ -1215,26 +1544,10 @@ const HIDDEN_UI_NAMES: [&str; 5] = [
     "Botones de navegación",
 ];
 
-/// Idiomas soportados por la UI (submenú "Idioma" de la bandeja).
-const LANGS: [&str; 2] = ["es", "en"];
+/// Idiomas soportados por la UI (ventana Ajustes → Idioma).
+const LANGS: [&str; 5] = ["es", "en", "pt", "ja", "zh"];
 
 
-
-/// Nombres de acento en inglés (índice = ACCENT_NAMES). Solo display: el
-/// nombre canónico persistido (config/evento) sigue siendo el español.
-const ACCENT_NAMES_EN: [&str; 10] = [
-    "Violet", "Red", "Green", "Blue", "White",
-    "Gray", "Orange", "Yellow", "Cyan", "Pink",
-];
-
-/// Nombres de elementos ocultables en inglés (índice = HIDDEN_UI_NAMES).
-const HIDDEN_UI_NAMES_EN: [&str; 5] = [
-    "Window drag icon",
-    "Filter",
-    "Bottom buttons",
-    "Game count",
-    "Navigation buttons",
-];
 
 /// Posición custom de la portada en el overlay Detalles (paneo por arrastre):
 /// clave del juego → offset NORMALIZADO (0..1) de la ventana visible dentro del
@@ -1287,6 +1600,12 @@ struct GadgetConfig {
     /// Ej: ["D:\\Games", "E:\\Juegos"] — se buscan subcarpetas con .exe.
     #[serde(default)]
     scan_roots: Vec<String>,
+    /// Discos y carpetas EXCLUIDOS del escaneo (ventana Ajustes): el launcher
+    /// no busca juegos dentro de estas rutas (ni librerías de Steam que caigan
+    /// ahí). Acepta raíces de disco ("E:\") o carpetas. Backward compatible:
+    /// configs viejas sin el campo cargan con lista vacía.
+    #[serde(default)]
+    excluded_paths: Vec<String>,
     /// Portadas auto-resueltas para juegos no-Steam: game.id → cover.
     /// Caché offline; el 2º arranque no toca red. Backward compatible.
     #[serde(default)]
@@ -1319,7 +1638,7 @@ struct GadgetConfig {
     /// deserializan a vec vacío; load_config lo normaliza.
     #[serde(default)]
     hidden_ui: Vec<bool>,
-    /// Idioma de la UI ("es" | "en"). Configs viejas sin el campo
+    /// Idioma de la UI ("es" | "en" | "pt" | "ja" | "zh"). Configs viejas sin el campo
     /// deserializan a "" y load_config lo sanitiza al default (español).
     #[serde(default)]
     lang: String,
@@ -1327,6 +1646,12 @@ struct GadgetConfig {
     /// las tarjetas avanzan solas de derecha a izquierda. Default: off.
     #[serde(default)]
     auto_animate: bool,
+    /// Fondo luminoso ("luz de fondo") detrás del contenido del gadget: halo
+    /// del color de acento + base oscura suave para que el contenido se lea
+    /// sobre escritorios con muchas cosas. Default OFF: en la primera
+    /// instalación (y en configs viejas sin el campo) viene oculto.
+    #[serde(default)]
+    glow_bg: bool,
 }
 
 impl Default for GadgetConfig {
@@ -1343,6 +1668,7 @@ impl Default for GadgetConfig {
             renames: HashMap::new(),
             covers: HashMap::new(),
             scan_roots: vec![],
+            excluded_paths: vec![],
             auto_covers: HashMap::new(),
             sgdb_key: None,
             launch_overrides: HashMap::new(),
@@ -1351,8 +1677,11 @@ impl Default for GadgetConfig {
             manual_games: vec![],
             cover_pans: HashMap::new(),
             hidden_ui: vec![false; HIDDEN_UI_NAMES.len()],
-            lang: LANGS[0].to_string(),
+            // 1era instalación: inglés por defecto (el usuario lo cambia en
+            // Ajustes o en la bandeja; se persiste en cardynox.json).
+            lang: "en".to_string(),
             auto_animate: false,
+            glow_bg: false,
         }
     }
 }
@@ -1378,8 +1707,11 @@ fn config_path(app: &tauri::AppHandle) -> Option<PathBuf> {
 }
 
 fn load_config(app: &tauri::AppHandle) -> GadgetConfig {
+    // El BOM (notepad y editores que lo agregan) rompe serde_json y hacía que
+    // la config entera cayera a defaults en silencio: se limpia antes parsear.
     let mut cfg = config_path(app)
         .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.trim_start_matches('\u{FEFF}').to_string())
         .and_then(|s| serde_json::from_str::<GadgetConfig>(&s).ok())
         .unwrap_or_default();
     // Sanitiza por si el archivo está corrupto o fue editado a mano.
@@ -1755,43 +2087,20 @@ async fn resolve_covers(
     out
 }
 
-/// Referencias a los ítems de la bandeja para actualizar checkmarks y
-/// re-etiquetar el menú en vivo al cambiar el idioma.
+/// Referencias a los ítems de la bandeja para el label dinámico
+/// (Ocultar/Mostrar), el checkmark de "Animar Portadas" y el relabeling en
+/// vivo al cambiar el idioma. El resto de opciones vive en la ventana Ajustes.
 struct MenuState {
     toggle_vis: MenuItem<Wry>,
-    autostart: CheckMenuItem<Wry>,
-    size_item: MenuItem<Wry>,
-    opacity: Vec<CheckMenuItem<Wry>>,
-    accent: Vec<CheckMenuItem<Wry>>,
-    hidden_ui: Vec<CheckMenuItem<Wry>>,
-    // Submenús (para relabel): Opacidad / Color / Ocultar UI / Idioma.
-    op_submenu: Submenu<Wry>,
-    accent_submenu: Submenu<Wry>,
-    hidden_submenu: Submenu<Wry>,
-    lang_submenu: Submenu<Wry>,
-    // Items de idioma ("Español" / "English", cada uno en su propio idioma).
-    lang_items: Vec<CheckMenuItem<Wry>>,
-    sgdb: MenuItem<Wry>,
-    blocked: MenuItem<Wry>,
-    refresh: MenuItem<Wry>,
     animate: CheckMenuItem<Wry>,
+    settings: MenuItem<Wry>,
+    about: MenuItem<Wry>,
     quit: MenuItem<Wry>,
 }
 
 // ---------------------------------------------------------------------------
-// Aplicación de opciones (desde el menú de la bandeja)
+// Aplicación de opciones (comandos de la ventana Ajustes + bandeja)
 // ---------------------------------------------------------------------------
-
-fn apply_opacity(app: &tauri::AppHandle, state: &MenuState, idx: usize) {
-    let mut cfg = load_config(app);
-    cfg.opacity = OPACITY_STEPS[idx];
-    save_config(app, &cfg);
-    // El frontend escucha este evento y aplica la opacidad al body.
-    let _ = app.emit("cardynox:set-opacity", cfg.opacity);
-    for (i, item) in state.opacity.iter().enumerate() {
-        let _ = item.set_checked(i == idx);
-    }
-}
 
 /// Comando Tauri: el popup de tamaño lo invoca con pct en 0.0..=1.0.
 /// Resize in-place (sin re-centrar) + persiste la config.
@@ -2015,49 +2324,6 @@ fn reconcile_monitor(
     true
 }
 
-fn apply_accent(app: &tauri::AppHandle, state: &MenuState, idx: usize) {
-    let mut cfg = load_config(app);
-    cfg.accent = ACCENT_NAMES[idx].to_string();
-    save_config(app, &cfg);
-    // El frontend escucha este evento y re-pinta el acento vía CSS variable.
-    let _ = app.emit("cardynox:set-accent", cfg.accent.clone());
-    for (i, item) in state.accent.iter().enumerate() {
-        let _ = item.set_checked(i == idx);
-    }
-}
-
-/// Alterna la visibilidad de un elemento de UI (submenú "Ocultar UI").
-/// A diferencia de opacidad/tamaño/color (selección única), esto es toggle
-/// por elemento: checked = oculto. El estado se persiste.
-fn apply_hide_ui(app: &tauri::AppHandle, state: &MenuState, idx: usize) {
-    let mut cfg = load_config(app);
-    let now_hidden = !cfg.hidden_ui[idx];
-    cfg.hidden_ui[idx] = now_hidden;
-    save_config(app, &cfg);
-    // El frontend escucha este evento y muestra/oculta el elemento.
-    // Payload: [índice, oculto].
-    let _ = app.emit("cardynox:set-ui-hidden", (idx, now_hidden));
-    let _ = state.hidden_ui[idx].set_checked(now_hidden);
-}
-
-/// Aplica el cambio de idioma desde la bandeja (submenú Idioma): persiste,
-/// re-etiqueta el menú de la bandeja en su lugar y emite el evento para que
-/// el frontend (gadget + ventana SGDB) traduzca estático y dinámico.
-fn apply_lang(app: &tauri::AppHandle, state: &MenuState, idx: usize) {
-    let code = LANGS[idx].to_string();
-    let mut cfg = load_config(app);
-    cfg.lang = code.clone();
-    save_config(app, &cfg);
-    relabel_menu(state, &code);
-    // El label de Ocultar/Mostrar depende del idioma + visibilidad: refrescar.
-    update_toggle_vis_label(state, app);
-    // Payload: el código ("es" | "en").
-    let _ = app.emit("cardynox:set-lang", code);
-    for (i, item) in state.lang_items.iter().enumerate() {
-        let _ = item.set_checked(i == idx);
-    }
-}
-
 /// Toggle "Animar Portadas" (bandeja): persiste el estado y lo emite al frontend.
 /// Checked = animación activa. El movimiento en sí lo ejecuta el carrusel JS.
 fn apply_animate(app: &tauri::AppHandle, state: &MenuState, on: bool) {
@@ -2068,10 +2334,7 @@ fn apply_animate(app: &tauri::AppHandle, state: &MenuState, on: bool) {
     let _ = state.animate.set_checked(on);
 }
 
-/// Re-etiqueta toda la bandeja a `lang` ("es" | "en"): nombres de submenús,
-/// items de tamaño/color/ocultar-UI (las claves canónicas no cambian — solo el
-/// display se traduce) y los items de primer nivel. Los items de idioma,
-/// en cambio, siempre se muestran en su propio idioma (UX estándar).
+/// Label del ítem Ocultar/Mostrar según idioma y visibilidad actual.
 fn toggle_vis_label(lang: &str, visible: bool) -> String {
     match (lang, visible) {
         ("en", true) => "Hide".into(),
@@ -2081,31 +2344,27 @@ fn toggle_vis_label(lang: &str, visible: bool) -> String {
     }
 }
 
+/// Re-etiqueta los ítems de primer nivel de la bandeja a `lang`
+/// ("es" | "en"). El label de Ocultar/Mostrar se refresca aparte
+/// (depende también de la visibilidad actual).
 fn relabel_menu(state: &MenuState, lang: &str) {
     let en = lang == "en";
-    state.autostart.set_text(if en { "Start with Windows" } else { "Iniciar con Windows" }).ok();
-    state.size_item.set_text(if en { "Size" } else { "Tamaño" }).ok();
-    state.op_submenu.set_text(if en { "Opacity" } else { "Opacidad" }).ok();
-    state.accent_submenu.set_text("Color").ok();
-    state.hidden_submenu.set_text(if en { "Hide UI" } else { "Ocultar UI" }).ok();
-    state.lang_submenu.set_text(if en { "Language" } else { "Idioma" }).ok();
-    for (i, item) in state.accent.iter().enumerate() {
-        let label = if en { ACCENT_NAMES_EN[i] } else { ACCENT_NAMES[i] };
-        item.set_text(label).ok();
-    }
-    for (i, item) in state.hidden_ui.iter().enumerate() {
-        let label = if en { HIDDEN_UI_NAMES_EN[i] } else { HIDDEN_UI_NAMES[i] };
-        item.set_text(label).ok();
-    }
-    // Cada idioma se muestra siempre en su propio idioma.
-    for (i, item) in state.lang_items.iter().enumerate() {
-        item.set_text(if i == 0 { "Español" } else { "English" }).ok();
-    }
-    state.sgdb.set_text(if en { "Enable SGDB" } else { "Activar SGDB" }).ok();
-    state.blocked.set_text(if en { "Blocked games" } else { "Juegos bloqueados" }).ok();
-    state.refresh.set_text(if en { "Refresh games" } else { "Actualizar Juegos" }).ok();
-    state.animate.set_text(if en { "Animate covers" } else { "Animar Portadas" }).ok();
-    state.quit.set_text(if en { "Quit" } else { "Cerrar" }).ok();
+    state
+        .animate
+        .set_text(if en { "Animate covers" } else { "Animar Portadas" })
+        .ok();
+    state
+        .settings
+        .set_text(if en { "Settings" } else { "Ajustes" })
+        .ok();
+    state
+        .about
+        .set_text(if en { "About" } else { "Acerca de" })
+        .ok();
+    state
+        .quit
+        .set_text(if en { "Quit" } else { "Cerrar" })
+        .ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -2123,7 +2382,7 @@ fn is_autostart_enabled() -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn set_autostart(enabled: bool) -> Result<(), String> {
+fn write_autostart(enabled: bool) -> Result<(), String> {
     use winreg::enums::{KEY_SET_VALUE, HKEY_CURRENT_USER};
     use winreg::RegKey;
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -2144,7 +2403,7 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 fn is_autostart_enabled() -> bool { false }
 
 #[cfg(not(target_os = "windows"))]
-fn set_autostart(_enabled: bool) -> Result<(), String> { Err("no soportado".into()) }
+fn write_autostart(_enabled: bool) -> Result<(), String> { Err("no soportado".into()) }
 
 /// Actualiza el label del item Ocultar/Mostrar según visibilidad e idioma.
 fn update_toggle_vis_label(state: &MenuState, app: &tauri::AppHandle) {
@@ -2178,16 +2437,6 @@ fn do_toggle_visibility(app: &tauri::AppHandle, state: &MenuState) {
     update_toggle_vis_label(state, app);
 }
 
-/// Alterna autostart y actualiza checkmark.
-fn do_autostart(_app: &tauri::AppHandle, state: &MenuState) {
-    let current = is_autostart_enabled();
-    let new_state = !current;
-    if let Err(e) = set_autostart(new_state) {
-        eprintln!("[cardynox] Autostart error: {e}");
-    }
-    let _ = state.autostart.set_checked(new_state);
-}
-
 // ---------------------------------------------------------------------------
 // Bandeja del sistema
 // ---------------------------------------------------------------------------
@@ -2199,193 +2448,62 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .expect("el ícono por defecto debe existir (bundle.icon en tauri.conf.json)");
 
     let cfg = load_config(app);
+    let en = cfg.lang == "en";
 
-    // Submenú Opacidad: 20% / 40% / 60% / 80% / 100%.
-    let opacity_items: Vec<CheckMenuItem<Wry>> = OPACITY_STEPS
-        .iter()
-        .enumerate()
-        .map(|(i, pct)| {
-            CheckMenuItemBuilder::with_id(format!("op-{i}"), format!("{pct}%"))
-                .checked(*pct == cfg.opacity)
-                .build(app)
-        })
-        .collect::<tauri::Result<Vec<_>>>()?;
-
-    // Tamaño: item único que abre una popup con slider (0%..100%).
-    let size_item = MenuItem::with_id(
-        app,
-        "size",
-        if cfg.lang == "en" { "Size" } else { "Tamaño" },
-        true,
-        None::<&str>,
-    )?;
-
-    // Submenú Color: 10 acentos (violeta es el default).
-    let accent_items: Vec<CheckMenuItem<Wry>> = ACCENT_NAMES
-        .iter()
-        .enumerate()
-        .map(|(i, name)| {
-            CheckMenuItemBuilder::with_id(format!("acc-{i}"), name.to_string())
-                .checked(*name == cfg.accent)
-                .build(app)
-        })
-        .collect::<tauri::Result<Vec<_>>>()?;
-
-    // Submenú Ocultar UI: toggle por elemento. Checked = oculto.
-    let hidden_items: Vec<CheckMenuItem<Wry>> = HIDDEN_UI_NAMES
-        .iter()
-        .enumerate()
-        .map(|(i, name)| {
-            CheckMenuItemBuilder::with_id(format!("hidd-{i}"), *name)
-                .checked(cfg.hidden_ui[i])
-                .build(app)
-        })
-        .collect::<tauri::Result<Vec<_>>>()?;
-
-    let op_submenu = Submenu::with_items(
-        app,
-        "Opacidad",
-        true,
-        &opacity_items
-            .iter()
-            .map(|i| i as &dyn IsMenuItem<Wry>)
-            .collect::<Vec<_>>(),
-    )?;
-
-    let accent_submenu = Submenu::with_items(
-        app,
-        "Color",
-        true,
-        &accent_items
-            .iter()
-            .map(|i| i as &dyn IsMenuItem<Wry>)
-            .collect::<Vec<_>>(),
-    )?;
-
-    let hidden_submenu = Submenu::with_items(
-        app,
-        "Ocultar UI",
-        true,
-        &hidden_items
-            .iter()
-            .map(|i| i as &dyn IsMenuItem<Wry>)
-            .collect::<Vec<_>>(),
-    )?;
-
-    // Submenú Idioma: Español / English (cada item en su propio idioma).
-    let lang_items: Vec<CheckMenuItem<Wry>> = (0..LANGS.len())
-        .map(|i| {
-            let label = if i == 0 { "Español" } else { "English" };
-            CheckMenuItemBuilder::with_id(format!("lang-{i}"), label)
-                .checked(cfg.lang == LANGS[i])
-                .build(app)
-        })
-        .collect::<tauri::Result<Vec<_>>>()?;
-
-    let lang_submenu = Submenu::with_items(
-        app,
-        if cfg.lang == "en" { "Language" } else { "Idioma" },
-        true,
-        &lang_items
-            .iter()
-            .map(|i| i as &dyn IsMenuItem<Wry>)
-            .collect::<Vec<_>>(),
-    )?;
-
-    let quit = MenuItem::with_id(app, "quit", "Cerrar", true, None::<&str>)?;
-    // Opción para configurar la key de SteamGridDB (abre una ventana aparte).
-    let sgdb_item = MenuItem::with_id(
-        app,
-        "sgdb",
-        "Activar SGDB",
-        true,
-        None::<&str>,
-    )?;
-
-    // Opción "Juegos bloqueados": lista los juegos sacados del launcher y
-    // permite re-habilitarlos (ventana aparte). El label se traduce en vivo.
-    let blocked_item = MenuItem::with_id(
-        app,
-        "blocked",
-        if cfg.lang == "en" { "Blocked games" } else { "Juegos bloqueados" },
-        true,
-        None::<&str>,
-    )?;
-
-    // Opción "Actualizar Juegos": re-escanea y detecta juegos nuevos.
-    let refresh_item = MenuItem::with_id(
-        app,
-        "refresh-games",
-        if cfg.lang == "en" { "Refresh games" } else { "Actualizar Juegos" },
-        true,
-        None::<&str>,
-    )?;
+    // Menú mínimo: Ocultar/Mostrar · Animar Portadas · Ajustes · Acerca de.
+    // Todo lo demás vive en la ventana "Ajustes" (y "Cerrar" también está ahí).
+    let initial_vis_label = toggle_vis_label(&cfg.lang, true); // al arrancar siempre visible
+    let toggle_vis_item = MenuItem::with_id(app, "toggle-vis", initial_vis_label, true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
 
     // Toggle "Animar Portadas": las portadas avanzan solas de derecha a izq.
     let animate_item = CheckMenuItemBuilder::with_id(
         "animate",
-        if cfg.lang == "en" { "Animate covers" } else { "Animar Portadas" },
+        if en { "Animate covers" } else { "Animar Portadas" },
     )
     .checked(cfg.auto_animate)
     .build(app)?;
 
-    // Item Ocultar/Mostrar (primer item del menú; el texto se actualiza dinámicamente).
-    let initial_vis_label = toggle_vis_label(&cfg.lang, true); // al arrancar siempre visible
-    let toggle_vis_item = MenuItem::with_id(app, "toggle-vis", initial_vis_label, true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(
+        app,
+        "settings",
+        if en { "Settings" } else { "Ajustes" },
+        true,
+        None::<&str>,
+    )?;
 
-    // Item Iniciar con Windows (checkable; checked = autostart activo).
-    let auto_enabled = is_autostart_enabled();
-    let autostart_item = CheckMenuItemBuilder::with_id("autostart", "Iniciar con Windows")
-        .checked(auto_enabled)
-        .build(app)?;
+    let about_item = MenuItem::with_id(
+        app,
+        "about",
+        if en { "About" } else { "Acerca de" },
+        true,
+        None::<&str>,
+    )?;
 
-    let sep = PredefinedMenuItem::separator(app)?;
+    // "Cerrar" queda como ÚLTIMA opción de la bandeja (fuera de Ajustes).
+    let quit_item = MenuItem::with_id(app, "quit", if en { "Quit" } else { "Cerrar" }, true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
         &[
             &toggle_vis_item as &dyn IsMenuItem<Wry>,
-            &autostart_item as &dyn IsMenuItem<Wry>,
             &sep as &dyn IsMenuItem<Wry>,
-            &op_submenu as &dyn IsMenuItem<Wry>,
-            &size_item as &dyn IsMenuItem<Wry>,
-            &accent_submenu as &dyn IsMenuItem<Wry>,
-            &hidden_submenu as &dyn IsMenuItem<Wry>,
-            &lang_submenu as &dyn IsMenuItem<Wry>,
-            &sgdb_item as &dyn IsMenuItem<Wry>,
-            &blocked_item as &dyn IsMenuItem<Wry>,
-            &refresh_item as &dyn IsMenuItem<Wry>,
             &animate_item as &dyn IsMenuItem<Wry>,
-            &quit as &dyn IsMenuItem<Wry>,
+            &settings_item as &dyn IsMenuItem<Wry>,
+            &about_item as &dyn IsMenuItem<Wry>,
+            &quit_item as &dyn IsMenuItem<Wry>,
         ],
     )?;
 
-    // Estado compartido: el handler lo usa para los checkmarks y el
-    // relabeling en vivo al cambiar de idioma.
+    // Estado compartido: el handler lo usa para el label dinámico y el
+    // relabeling en vivo al cambiar de idioma desde Ajustes.
     app.manage(MenuState {
         toggle_vis: toggle_vis_item,
-        autostart: autostart_item,
-        size_item,
-        opacity: opacity_items,
-        accent: accent_items,
-        hidden_ui: hidden_items,
-        op_submenu,
-        accent_submenu,
-        hidden_submenu,
-        lang_submenu,
-        lang_items,
-        sgdb: sgdb_item,
-        blocked: blocked_item,
-        refresh: refresh_item,
         animate: animate_item,
-        quit,
+        settings: settings_item,
+        about: about_item,
+        quit: quit_item,
     });
-
-    // Si el idioma persistido es inglés, la bandeja arranca re-etiquetada.
-    // (El frontend lo recibe vía get_gadget_config → cfg.lang.)
-    if cfg.lang == "en" {
-        relabel_menu(&app.state::<MenuState>(), "en");
-    }
 
     TrayIconBuilder::new()
         .tooltip("Cardynox Launcher")
@@ -2399,66 +2517,26 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                 "toggle-vis" => {
                     do_toggle_visibility(app, &state);
                 }
-                "autostart" => {
-                    do_autostart(app, &state);
+                "animate" => {
+                    // Toggle desde el checkmark (source of truth = config).
+                    let now_on = !load_config(app).auto_animate;
+                    apply_animate(app, &state, now_on);
+                }
+                "settings" => {
+                    if let Err(e) = show_settings_window(app) {
+                        eprintln!("[cardynox] No se pudo abrir la ventana de Ajustes: {e}");
+                    }
+                }
+                "about" => {
+                    if let Err(e) = show_about_window(app) {
+                        eprintln!("[cardynox] No se pudo abrir la ventana Acerca de: {e}");
+                    }
                 }
                 "quit" => {
                     // Guardar posición final antes de salir (cubre el caso
                     // donde el Moved handler no alcanzó a escribir).
                     save_window_position(app);
                     app.exit(0);
-                }
-                id if id.starts_with("op-") => {
-                    if let Ok(idx) = id[3..].parse::<usize>() {
-                        if idx < OPACITY_STEPS.len() {
-                            apply_opacity(app, &state, idx);
-                        }
-                    }
-                }
-                "size" => {
-                    let _ = show_size_window(app);
-                }
-                id if id.starts_with("acc-") => {
-                    if let Ok(idx) = id[4..].parse::<usize>() {
-                        if idx < ACCENT_NAMES.len() {
-                            apply_accent(app, &state, idx);
-                        }
-                    }
-                }
-                id if id.starts_with("hidd-") => {
-                    if let Ok(idx) = id[5..].parse::<usize>() {
-                        if idx < HIDDEN_UI_NAMES.len() {
-                            apply_hide_ui(app, &state, idx);
-                        }
-                    }
-                }
-                id if id.starts_with("lang-") => {
-                    if let Ok(idx) = id[5..].parse::<usize>() {
-                        if idx < LANGS.len() {
-                            apply_lang(app, &state, idx);
-                        }
-                    }
-                }
-                "sgdb" => {
-                    if let Err(e) = show_sgdb_window(app) {
-                        eprintln!("[cardynox] No se pudo abrir la ventana de SGDB: {e}");
-                    }
-                }
-                "blocked" => {
-                    if let Err(e) = show_blocked_window(app) {
-                        eprintln!("[cardynox] No se pudo abrir la ventana de juegos bloqueados: {e}");
-                    }
-                }
-                "refresh-games" => {
-                    // Emitir evento al frontend para que re-escanee y refresque el carrusel.
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.emit("cardynox:games-changed", ());
-                    }
-                }
-                "animate" => {
-                    // Toggle desde el checkmark (source of truth = config).
-                    let now_on = !load_config(app).auto_animate;
-                    apply_animate(app, &state, now_on);
                 }
                 _ => {}
             }
@@ -2535,7 +2613,27 @@ pub fn run() {
             add_game,
             resolve_covers,
             set_size_pct,
+            // Ventana Ajustes.
+            set_opacity,
+            set_accent,
+            set_lang_code,
+            set_ui_hidden,
+            set_glow_bg,
+            consume_first_run,
+            open_settings_window,
+            get_autostart,
+            set_autostart,
+            refresh_games,
+            open_sgdb_window,
+            open_blocked_window,
+            get_app_version,
+            // Ajustes → Carpetas excluidas.
+            get_excluded_paths,
+            add_excluded_path,
+            remove_excluded_path,
+            pick_folder,
             get_blocked_games,
+            prune_blocked_games,
             unblock_game,
             discard_blocked
         ])
@@ -2551,6 +2649,18 @@ pub fn run() {
         }))
         .setup(|app| {
             setup_tray(app.handle())?;
+            // 1era vez después de instalar: el archivo de config todavía no
+            // existe. Se deja "bienvenida" pendiente en memoria (app.js la
+            // consume al cargar y la muestra UNA sola vez), se guarda la
+            // config default (inglés) y se abre Ajustes para personalizar.
+            let first_run = config_path(app.handle())
+                .map(|p| !p.exists())
+                .unwrap_or(false);
+            app.manage(std::sync::Mutex::new(first_run));
+            if first_run {
+                save_config(app.handle(), &GadgetConfig::default());
+                let _ = show_settings_window(app.handle());
+            }
             // Arranca con visible:false en la config y se muestra acá; el
             // siempreOnBottom de la config (tao) la mantiene debajo de todas
             // las ventanas normales en cada cambio de Z-order.

@@ -10,11 +10,44 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 // ===========================================================================
+// Exclusiones: discos y carpetas que el usuario marcó para NO escanear
+// (ventana Ajustes → "Discos y carpetas excluidas")
+// ===========================================================================
+
+/// Normaliza una ruta para comparaciones: minúsculas, separadores `\`, sin
+/// separador final. `"D:\Juegos\"` → `"d:\juegos"`; `"E:\"` → `"e:"`.
+pub fn normalize_path_for_match(p: &str) -> String {
+    p.trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+/// ¿`path` está dentro de (o es exactamente) alguna ruta de `excluded`?
+/// `excluded` debe traer las rutas YA normalizadas (los llamadores lo hacen
+/// una sola vez; re-normalizar aquí es barato e idempotente).
+pub fn path_under_excluded(path: &str, excluded: &[String]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let p = normalize_path_for_match(path);
+    if p.is_empty() {
+        return false;
+    }
+    excluded.iter().any(|e| {
+        let k = normalize_path_for_match(e);
+        !k.is_empty() && (p == k || p.starts_with(&format!("{k}\\")))
+    })
+}
+
+// ===========================================================================
 // Punto de entrada: escanea todos los launchers conocidos
 // ===========================================================================
 
 /// Escanea TODOS los launchers/directorios y devuelve juegos deduplicados.
-pub fn scan_all_external() -> Vec<Game> {
+/// `excluded` (rutas normalizadas) se usa para NO caminar discos/carpetas
+/// marcados por el usuario.
+pub fn scan_all_external(excluded: &[String]) -> Vec<Game> {
     let mut games: Vec<Game> = Vec::new();
 
     // Cada scanner devuelve solo juegos de su plataforma.
@@ -28,7 +61,7 @@ pub fn scan_all_external() -> Vec<Game> {
     games.extend(scan_itch());
     games.extend(scan_heroic());
     games.extend(scan_xbox());
-    games.extend(scan_game_folders());
+    games.extend(scan_game_folders(excluded));
 
     // Deduplicar por exe path (lowercase).
     dedup_by_exe(&mut games);
@@ -622,7 +655,8 @@ const MAX_GAME_DEPTH: usize = 3;
 /// extraíbles, CD/DVD, red y RAM (los de red pueden colgar el scan).
 /// Letra en minúscula: las rutas resultantes — y los ids derivados de ellas —
 /// quedan estables con lo que generaban las versiones anteriores.
-fn fixed_drive_roots() -> Vec<PathBuf> {
+/// (Pública: la ventana Ajustes lista los discos con checkboxes.)
+pub fn fixed_drive_roots() -> Vec<PathBuf> {
     extern "system" {
         fn GetLogicalDrives() -> u32;
         fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
@@ -667,6 +701,7 @@ fn walk_game_tree(
     depth: usize,
     id_prefix: &str,
     id_hex: bool,
+    excluded: &[String],
 ) {
     if depth > MAX_GAME_DEPTH {
         return;
@@ -678,6 +713,11 @@ fn walk_game_tree(
     for entry in entries.flatten() {
         let dir = entry.path();
         if !dir.is_dir() {
+            continue;
+        }
+        // Disco/carpeta excluido por el usuario: no se desciende ni se crean
+        // tarjetas desde ahí.
+        if path_under_excluded(&dir.to_string_lossy(), excluded) {
             continue;
         }
         let name_lower = dir.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -740,27 +780,32 @@ fn walk_game_tree(
             depth + 1,
             id_prefix,
             id_hex,
+            excluded,
         );
     }
 }
 
 /// Escanea las carpetas "Games", "Juegos" y "SteamLibrary" de TODOS los
 /// drives fijos del sistema (no solo C–H; excluye extraíbles/red), de forma
-/// recursiva hasta MAX_GAME_DEPTH.
-fn scan_game_folders() -> Vec<Game> {
+/// recursiva hasta MAX_GAME_DEPTH. Los drives/carpetas de `excluded` se saltean.
+fn scan_game_folders(excluded: &[String]) -> Vec<Game> {
     let mut out = Vec::new();
 
     // Nombres de carpetas a buscar en cada drive.
     const FOLDER_NAMES: [&str; 3] = ["Games", "Juegos", "SteamLibrary"];
 
     for root in fixed_drive_roots() {
+        // Disco entero excluido → no se camina.
+        if path_under_excluded(&root.to_string_lossy(), excluded) {
+            continue;
+        }
         for folder_name in &FOLDER_NAMES {
             let base = root.join(folder_name);
             if !base.is_dir() {
                 continue;
             }
             let base_display = base.file_name().unwrap_or_default().to_string_lossy().to_string();
-            walk_game_tree(&base, &base_display, &base, &mut out, 0, "folder-", false);
+            walk_game_tree(&base, &base_display, &base, &mut out, 0, "folder-", false, excluded);
         }
     }
     out
@@ -770,14 +815,20 @@ fn scan_game_folders() -> Vec<Game> {
 // Scan de directorios configurables por el usuario (scan_roots)
 // ===========================================================================
 
-/// Escanea una lista de directorios raíz configurados por el usuario.
-pub fn scan_directories(roots: &[String]) -> Vec<Game> {
+/// Escanea una lista de directorios raíz configurados por el usuario. Las
+/// raíces excluidas se saltean (y las subcarpetas excluidas, adentro del
+/// walk, también).
+pub fn scan_directories(roots: &[String], excluded: &[String]) -> Vec<Game> {
     let mut games = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     for root in roots {
         let root_path = Path::new(root);
         if !root_path.is_dir() {
+            continue;
+        }
+        // Raíz excluida por el usuario → no se escanea.
+        if path_under_excluded(root, excluded) {
             continue;
         }
 
@@ -787,7 +838,7 @@ pub fn scan_directories(roots: &[String]) -> Vec<Game> {
             .unwrap_or_else(|| root.clone());
 
         let mut found = Vec::new();
-        walk_game_tree(root_path, &base_display, root_path, &mut found, 0, "dir-", true);
+        walk_game_tree(root_path, &base_display, root_path, &mut found, 0, "dir-", true, excluded);
 
         // Dedup local por exe (scan_roots puede solaparse entre sí).
         for g in found {

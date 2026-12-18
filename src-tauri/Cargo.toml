@@ -1,6 +1,6 @@
 [package]
 name = "cardynox-launcher"
-version = "0.1.0"
+version = "1.7.0"
 description = "Cardynox Launcher — launcher minimalista de juegos, estilo skin de Rainmeter"
 edition = "2021"
 

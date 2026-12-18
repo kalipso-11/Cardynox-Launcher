@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ajustes · Cardynox Launcher</title>
+  <link rel="stylesheet" href="settings.css" />
+</head>
+<body>
+  <div id="settings">
+    <header>
+      <h1 data-i18n="title">Ajustes</h1>
+      <p class="sub">Cardynox Launcher</p>
+    </header>
+
+    <main>
+      <!-- ============ General ============ -->
+      <section class="card">
+        <h2 data-i18n="secGeneral">General</h2>
+
+        <div class="row col">
+          <div class="row-info">
+            <div class="row-name" data-i18n="langName">Idioma</div>
+            <div class="row-desc" data-i18n="langDesc">Idioma de la interfaz del launcher.</div>
+          </div>
+          <div class="seg" id="lang-seg">
+            <button type="button" data-lang="es">Español</button>
+            <button type="button" data-lang="en">English</button>
+            <button type="button" data-lang="pt">Português</button>
+            <button type="button" data-lang="ja">日本語</button>
+            <button type="button" data-lang="zh">中文</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="row-info">
+            <div class="row-name" data-i18n="autoName">Iniciar con Windows</div>
+            <div class="row-desc" data-i18n="autoDesc">Abre Cardynox automáticamente al iniciar sesión.</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="autostart-toggle" />
+            <span class="track"></span>
+          </label>
+        </div>
+
+        <div class="row">
+          <div class="row-info">
+            <div class="row-name" data-i18n="refreshName">Actualizar juegos</div>
+            <div class="row-desc" data-i18n="refreshDesc">Vuelve a buscar juegos instalados (Steam, launchers y carpetas).</div>
+          </div>
+          <button type="button" class="btn" id="btn-refresh" data-i18n="refreshBtn">Buscar ahora</button>
+        </div>
+      </section>
+
+      <!-- ============ Apariencia ============ -->
+      <section class="card">
+        <h2 data-i18n="secLooks">Apariencia</h2>
+
+        <div class="row">
+          <div class="row-info">
+            <div class="row-name" data-i18n="opacityName">Opacidad</div>
+            <div class="row-desc" data-i18n="opacityDesc">Transparencia de los fondos. El texto y las portadas se mantienen legibles.</div>
+          </div>
+          <div class="seg" id="opacity-seg">
+            <button type="button" data-pct="20">20%</button>
+            <button type="button" data-pct="40">40%</button>
+            <button type="button" data-pct="60">60%</button>
+            <button type="button" data-pct="80">80%</button>
+            <button type="button" data-pct="100">100%</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="row-info">
+            <div class="row-name" data-i18n="sizeName">Tamaño</div>
+            <div class="row-desc" data-i18n="sizeDesc">Tamaño del gadget relativo a la pantalla. Se re-ajusta solo al cambiar de monitor.</div>
+          </div>
+          <div class="range-wrap">
+            <input type="range" id="size-slider" min="0" max="100" step="1" />
+            <span class="range-val" id="size-val">75%</span>
+          </div>
+        </div>
+
+        <div class="row col">
+          <div class="row-info">
+            <div class="row-name" data-i18n="accentName">Color</div>
+            <div class="row-desc" data-i18n="accentDesc">Color de acento del gadget (bordes, sombras y botones).</div>
+          </div>
+          <div class="swatches" id="swatches"></div>
+        </div>
+
+        <div class="row col">
+          <div class="row-info">
+            <div class="row-name" data-i18n="hiddenName">Ocultar UI</div>
+            <div class="row-desc" data-i18n="hiddenDesc">Elementos del gadget que podés ocultar para un look más limpio.</div>
+          </div>
+          <div class="hidden-grid" id="hidden-grid"></div>
+        </div>
+
+        <div class="row">
+          <div class="row-info">
+            <div class="row-name" data-i18n="glowName">Modo sin transparencia</div>
+            <div class="row-desc" data-i18n="glowDesc">Dibuja una luz ovalada del color de acento detrás del launcher y quita toda transparencia de la UI (buscador, paneles y portadas) para que se lea bien sobre escritorios con muchas cosas. Oculto por defecto.</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="glow-toggle" />
+            <span class="track"></span>
+          </label>
+        </div>
+      </section>
+
+      <!-- ============ Biblioteca ============ -->
+      <section class="card">
+        <h2 data-i18n="secLibrary">Biblioteca</h2>
+
+        <div class="row">
+          <div class="row-info">
+            <div class="row-name">SteamGridDB</div>
+            <div class="row-desc" data-i18n="sgdbDesc">Base de datos comunitaria de carátulas. Fuente opcional de portadas para juegos que el buscador de Steam no encuentra. Se configura con tu propia API key.</div>
+          </div>
+          <div class="row-ctl">
+            <span class="pill off" id="sgdb-status" data-i18n="sgdbOff">Desactivada</span>
+            <button type="button" class="btn" id="btn-sgdb" data-i18n="sgdbBtn">Configurar…</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="row-info">
+            <div class="row-name" data-i18n="blockedName">Juegos bloqueados</div>
+            <div class="row-desc" data-i18n="blockedDesc">Juegos que sacaste del launcher. Podés verlos y volver a habilitarlos.</div>
+          </div>
+          <button type="button" class="btn" id="btn-blocked" data-i18n="blockedBtn">Abrir lista</button>
+        </div>
+
+        <div class="row col">
+          <div class="row-info">
+            <div class="row-name" data-i18n="exclName">Carpetas excluidas</div>
+            <div class="row-desc" data-i18n="exclDesc">Carpetas donde el launcher no buscará juegos (Steam, launchers y escaneo de carpetas).</div>
+          </div>
+          <div class="excl-block">
+            <button type="button" class="btn" id="btn-add-excl" data-i18n="exclAdd">Agregar carpeta…</button>
+            <div class="excl-list" id="excl-list" hidden></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <p id="err" class="err" role="status" hidden></p>
+  </div>
+
+  <script src="settings.js"></script>
+</body>
+</html>

@@ -38,6 +38,18 @@
     </div>
   </div>
 
+  <!-- Cartel informativo: al abrir la lista, los juegos que ya no existen en
+       el equipo se purgan solos (lista + portada customizada) y se avisa acá. -->
+  <div id="pruned" class="overlay" hidden>
+    <div class="dialog">
+      <h2 data-i18n="prunedTitle">Juegos eliminados de la lista</h2>
+      <p id="pruned-body" class="pre-line"></p>
+      <div class="dlg-actions">
+        <button id="pruned-ok" class="danger" data-i18n="prunedOk">Aceptar</button>
+      </div>
+    </div>
+  </div>
+
   <script src="blocked.js"></script>
 </body>
 </html>
